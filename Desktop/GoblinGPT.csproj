@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>false</SelfContained>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <ApplicationIcon>../GoblinGPT.ico</ApplicationIcon>
+    <CheckForOverflowUnderflow>true</CheckForOverflowUnderflow>
+  </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="../GoblinGPT/Bundles.lua" LogicalName="Bundles.lua"/>
+    <None Include="../GoblinGPT/Crationeer-LICENSE.txt" CopyToOutputDirectory="PreserveNewest"/>
+    <PackageReference Include="Highs.Native" Version="1.16.1"/>
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.16"/>
+    <Resource Include="../GoblinGPT.ico" Link="GoblinGPT.ico"/>
+  </ItemGroup>
+</Project>

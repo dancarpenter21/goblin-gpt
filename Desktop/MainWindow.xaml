@@ -1,0 +1,132 @@
+<Window x:Class="GoblinGPT.MainWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="GoblinGPT" Icon="GoblinGPT.ico"
+ Width="850" Height="690" MinWidth="442" MinHeight="490" WindowStartupLocation="CenterScreen"
+ Background="#191C1D" Foreground="#EEE9DC" FontFamily="Segoe UI" FontSize="14" UseLayoutRounding="True">
+ <Window.Resources>
+  <Style TargetType="Button">
+   <Setter Property="Background" Value="#303533"/>
+   <Setter Property="Foreground" Value="#E4EEE9"/>
+   <Setter Property="Padding" Value="11,8"/>
+   <Setter Property="Cursor" Value="Hand"/>
+   <Setter Property="Template">
+    <Setter.Value><ControlTemplate TargetType="Button">
+     <Border x:Name="Box" Background="{TemplateBinding Background}" CornerRadius="6" Padding="{TemplateBinding Padding}">
+      <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center"/>
+     </Border>
+     <ControlTemplate.Triggers>
+      <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Box" Property="Opacity" Value=".78"/></Trigger>
+      <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Box" Property="Opacity" Value=".55"/></Trigger>
+     </ControlTemplate.Triggers>
+    </ControlTemplate></Setter.Value>
+   </Setter>
+  </Style>
+  <Style TargetType="ComboBox">
+   <Setter Property="Foreground" Value="#D7E8E2"/>
+   <Setter Property="ItemContainerStyle">
+    <Setter.Value><Style TargetType="ComboBoxItem"><Setter Property="Padding" Value="10,6"/><Setter Property="Foreground" Value="#112328"/></Style></Setter.Value>
+   </Setter>
+   <Setter Property="Template">
+    <Setter.Value><ControlTemplate TargetType="ComboBox">
+     <Grid>
+      <ToggleButton Focusable="False" IsChecked="{Binding IsDropDownOpen, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}">
+       <ToggleButton.Template><ControlTemplate TargetType="ToggleButton">
+        <Border Background="#272C29" BorderThickness="1" BorderBrush="#385057" CornerRadius="6">
+         <Path HorizontalAlignment="Right" Margin="10" VerticalAlignment="Center" Data="M0,0 L4,4 8,0" Stroke="#B2CCC3"/>
+        </Border>
+       </ControlTemplate></ToggleButton.Template>
+      </ToggleButton>
+      <TextBlock IsHitTestVisible="False" Margin="10,8,28,8" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Text="{TemplateBinding Text}"/>
+      <Popup Name="PART_Popup" Placement="Bottom" IsOpen="{TemplateBinding IsDropDownOpen}" AllowsTransparency="True">
+       <Border Background="#ECF3F0" MinWidth="{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}">
+        <ScrollViewer MaxHeight="300"><ItemsPresenter/></ScrollViewer>
+       </Border>
+      </Popup>
+     </Grid>
+    </ControlTemplate></Setter.Value>
+   </Setter>
+  </Style>
+ </Window.Resources>
+
+ <DockPanel>
+  <Border Name="Side" Width="210" Background="#101414" BorderBrush="#493F2D" BorderThickness="0,0,1,0" Padding="12">
+   <DockPanel>
+    <StackPanel DockPanel.Dock="Top">
+     <StackPanel Orientation="Horizontal" Margin="2,4,0,18">
+      <Image Source="GoblinGPT.ico" Width="36"/>
+      <TextBlock Foreground="#D9B675" FontFamily="Georgia" FontWeight="Bold" FontSize="19" VerticalAlignment="Center" Margin="7,0" Text="Goblin GPT"/>
+     </StackPanel>
+     <Button Content=" +    New chat" Background="#263526" Foreground="#C5ECA0" HorizontalContentAlignment="Left" Click="NewChat"/>
+    </StackPanel>
+    <Button DockPanel.Dock="Bottom" Name="Profile" Click="ToggleTools" Foreground="#D9B675" Background="Transparent"/>
+    <ScrollViewer VerticalScrollBarVisibility="Auto" Margin="0,14,0,0">
+     <StackPanel>
+      <TextBlock Text="A C T I V E" Foreground="#D9B675" FontSize="11" Margin="9,6"/>
+      <StackPanel Name="Active"/>
+      <Expander Header="Settled" Name="SettledGroup" Foreground="#EEE9DC" Margin="3,10,0,0"><StackPanel Name="Settled"/></Expander>
+      <Expander Header="Archive" Name="ArchiveGroup" Foreground="#EEE9DC" Margin="3,10,0,0"><StackPanel Name="Archived"/></Expander>
+     </StackPanel>
+    </ScrollViewer>
+   </DockPanel>
+  </Border>
+  <DockPanel Margin="14,12">
+   <DockPanel DockPanel.Dock="Top" Margin="0,0,0,10">
+    <Button Content="&#x2630;" ToolTip="Threads" Click="ToggleSide" Background="Transparent"/>
+    <Button DockPanel.Dock="Right" Content="&#x2022;&#x2022;&#x2022;" Click="ShowMenu" ToolTip="Thread actions" Name="More" Background="Transparent">
+     <Button.ContextMenu><ContextMenu>
+      <MenuItem Name="Settle" Header="Settle" Click="SettleChat"/>
+      <MenuItem Header="Archive" Click="ArchiveChat"/>
+     </ContextMenu></Button.ContextMenu>
+    </Button>
+    <Button DockPanel.Dock="Right" Content="&#x2699;" Click="ToggleTools" ToolTip="Character, tools and sign-in" Background="Transparent"/>
+    <TextBlock Name="Heading" FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="7,0"/>
+   </DockPanel>
+   <StackPanel Name="Tools" Visibility="Collapsed" DockPanel.Dock="Top">
+    <DockPanel Margin="0,0,0,8">
+     <Button x:Name="Pin" DockPanel.Dock="Right" Content="Pin" Click="TogglePin"/>
+     <Button x:Name="Auth" DockPanel.Dock="Right" Content="Connecting..." Click="Connect" Margin="6,0"/>
+     <TextBlock Text="Market tools" Foreground="#D9B675" VerticalAlignment="Center"/>
+    </DockPanel>
+  <DockPanel x:Name="Selectors" DockPanel.Dock="Top">
+   <ComboBox Name="Fees" Width="92" DockPanel.Dock="Right" Margin="6,0,0,0"/>
+   <ComboBox Name="Units" Width="128" DockPanel.Dock="Right" Margin="6,0,0,0"/>
+   <ComboBox Name="Characters"/>
+  </DockPanel>
+  <TextBlock Name="Status" DockPanel.Dock="Top" Margin="1,9,0,11" TextWrapping="Wrap" FontSize="12" Foreground="#B4D3C8"/>
+  <DockPanel Name="Actions" DockPanel.Dock="Bottom" Margin="0,12,0,0">
+   <Button Content="Reset" DockPanel.Dock="Right" Margin="6,0,0,0" Click="Reset"/>
+   <Button Content="Adjust" DockPanel.Dock="Right" Margin="6,0,0,0" Click="Adjust" ToolTip="Change item quantity or select All bags for a budget"/>
+   <Button Content="Plan" DockPanel.Dock="Right" Margin="6,0,0,0" Click="Plan" Foreground="#A7E2BE"/>
+   <ComboBox Name="Items"/>
+  </DockPanel>
+  <UniformGrid Name="Reports" Columns="3" DockPanel.Dock="Top" Margin="0,6,0,6">
+   <Button Content="Inventory" Padding="4,8" Tag="inventory" Click="Report" Margin="0,0,4,0"/>
+   <Button Content="Crates" Tag="crates" Click="Report" Margin="2,0,4,0"/>
+   <Button Content="Recipes" Tag="recipes" Click="Report" Margin="2,0,4,0"/>
+   <Button Content="Prices" Tag="prices" Click="Report" Margin="2,0,4,0"/>
+   <Button Content="Invest" Tag="invest" Click="Report" Margin="2,0,0,0" Foreground="#FFCF7B"/>
+  </UniformGrid>
+
+   </StackPanel>
+   <TextBlock Name="Note" DockPanel.Dock="Bottom" FontSize="11" Foreground="#ACAFA6" TextWrapping="Wrap" Margin="4,5,0,0"/>
+   <Button Name="Restore" Content="Restore thread" Click="RestoreChat" DockPanel.Dock="Bottom"/>
+   <Border Name="Composer" AllowDrop="True" PreviewDragEnter="ImageDrag" PreviewDragOver="ImageDrag" PreviewDrop="ImageDrop" DockPanel.Dock="Bottom" CornerRadius="13" BorderThickness="1" BorderBrush="#736044" Background="#222625" Padding="9">
+    <DockPanel>
+     <DockPanel Name="Attachment" DockPanel.Dock="Top" Visibility="Collapsed" Margin="4,0,4,8">
+      <Button DockPanel.Dock="Right" Content="Remove" Click="RemoveImage"/>
+      <Image Name="Thumbnail" Width="100" Height="65" Stretch="Uniform" Margin="0,0,8,0"/>
+      <TextBlock Text="Image included with your next message" TextWrapping="Wrap" VerticalAlignment="Center" Foreground="#B4D3C8"/>
+     </DockPanel>
+     <Button DockPanel.Dock="Left" Content="&#x25A7;" ToolTip="Paste image (Ctrl+V) or drop an image file into the message box" Click="PasteImage"/>
+     <Button Name="Send" Content="&#x2191;" ToolTip="Send" Foreground="#15210F" Background="#ABD878" Click="Ask" DockPanel.Dock="Right" FontWeight="Bold"/>
+     <Grid>
+      <TextBox Name="Question" Background="Transparent" Foreground="#EEE9DC" CaretBrush="White" BorderThickness="0" VerticalContentAlignment="Center" PreviewKeyDown="PreviewPaste" KeyDown="OnKey" Padding="6" TextWrapping="Wrap" MaxHeight="95" VerticalScrollBarVisibility="Auto"/>
+      <TextBlock Name="Hint" Text="Ask Goblin GPT&#x2026;" IsHitTestVisible="False" VerticalAlignment="Center" Margin="8,0" Foreground="#A8ABA2"/>
+     </Grid>
+    </DockPanel>
+   </Border>
+   <ScrollViewer Name="Scroll" VerticalScrollBarVisibility="Auto" Padding="12,18,12,0" Margin="0,0,0,10">
+    <StackPanel Name="Chat"/>
+   </ScrollViewer>
+  </DockPanel>
+ </DockPanel>
+</Window>

@@ -1,0 +1,10 @@
+## Interface: 16001
+## Title: GoblinGPT
+## IconTexture: Interface\AddOns\GoblinGPT\Icon.tga
+## Notes: Snapshot bridge for your desktop auction advisor
+## Version: 0.4.0
+## OptionalDeps: Crationeer
+## SavedVariablesPerCharacter: GoblinLedger
+Bundles.lua
+GoblinGPT.lua
+Crates.lua

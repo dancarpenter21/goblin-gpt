@@ -1,0 +1,38 @@
+<!doctype html><meta charset=utf-8><style>
+*{box-sizing:border-box}body{margin:0}article{display:flex;height:535px;position:relative;overflow:hidden;border-radius:12px;font:14px/1.55 "Segoe UI",sans-serif;color:#eee9dc;background:#191c1d;--gold:#d9b675;--leaf:#a8d977}
+aside,main{display:flex;flex-direction:column;min-width:0}aside{width:198px;flex:none;background:#101414;border-right:1px solid #493f2d;padding:12px}main{flex:1}header,footer,form,section{display:flex;align-items:center;gap:8px}header{padding:0 14px;height:57px;border-bottom:1px solid #433a29;flex:none}header strong{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}button,input{font:inherit;color:inherit;background:none;border:0;min-width:0}button{cursor:pointer;text-align:left;padding:7px 9px;border-radius:6px;font-size:13px}button:hover{background:#ffffff12}aside button{width:100%}section{font:bold 18px Georgia;color:var(--gold);height:35px;margin-bottom:16px}svg{width:33px;fill:var(--leaf)}.new{border:1px solid #586b40;background:#222e20;color:#c5eca0}small{display:block;font:bold 10px Arial;letter-spacing:1.7px;color:var(--gold);margin:24px 8px 8px}.chosen{background:#263526;color:#bcdf97;box-shadow:inset 2px 0 #9acc6a}footer{margin-top:auto;border-top:1px solid #353731;padding:12px 6px 3px;font-size:13px}i{color:var(--leaf);font-style:normal}#log{overflow:auto;flex:1;padding:24px 6%;overflow-wrap:anywhere}.mine{margin:0 0 24px auto;background:#303533;border-radius:14px 14px 3px 14px;padding:11px 15px;width:fit-content;max-width:90%}b{color:var(--leaf)}.reply{margin:7px 0 18px}form{margin:14px;padding:10px;border:1px solid #736044;border-radius:13px;background:#222625}input{flex:1}form button{background:#abd878;color:#15210f;font-weight:bold;text-align:center}#actions{position:absolute;right:10px;top:48px;background:#292c28;padding:5px;border:1px solid #726041;border-radius:8px;z-index:3}#actions button{display:block;width:100%}[hidden]{display:none!important}#list{overflow:auto;flex:1}#reset{color:var(--foreground,#888)}@media(max-width:570px){aside{position:absolute;inset:0 auto 0 0;z-index:4;box-shadow:10px 0 40px #0008}}
+</style>
+<article><aside id="side"><section><svg viewBox="0 0 40 40"><path fill="#d5ac62" d="M20 1 29 9 20 6 11 9Z"/><path d="M1 9 12 13 20 9 28 13 39 9 32 22 29 19 27 30 20 36 13 30 11 19 8 22Z"/><path fill="#111" d="M11 15 19 20 14 20ZM29 15 21 20 26 20ZM14 25 26 25 20 29Z"/></svg>Goblin GPT</section>
+<button class=new id=create>＋　New chat</button><div id=list></div><footer><i>◆</i> Vexley</footer></aside>
+<main><header><button id=toggle aria-label="Toggle sidebar">☰</button><strong id=titlebox></strong><button style="margin-left:auto;font-size:18px" id=menu aria-label="Thread actions">•••</button></header><div id=actions hidden></div><div id=log></div><form id=compose><input id=draft placeholder="Ask Goblin GPT…" aria-label="Message"><button id=send aria-label="Send">↑</button></form></main></article>
+<button id=reset>↻ Reset demo</button><span style="font:12px sans-serif;color:var(--foreground,#888)">Sample chats · No live AI</span>
+<script>
+const $=id=>document.getElementById(id), narrow=()=>innerWidth<=570;
+let rows,current,expanded,archive;
+function init(){
+rows=[['Flask margins','Should I craft 20 flasks or sell the herbs?','Craft the flasks. After the auction cut, you’d earn 84g more than selling the herbs.','20 flasks × 24g = 480g\nAuction cut = 24g\nHerb value = 372g','That leaves 4g 20s extra per flask.'],['Ore prices','What did ore sell for?','The last recorded sale was 6g per stack.'],['Weekend restock','What should I restock?','Start with healing potions.'],['Enchanting costs','What did I spend?','You spent 38g on dust.'],['Old auction notes','What sold first?','All twelve bags sold first.']].map(([name,q,...a],i)=>({name,q,a,s:i===3,h:i===4,msg:[],draft:''}));
+current=rows[0];expanded=archive=false;$('side').hidden=narrow();draw()}
+function add(p,tag,t,c=''){let e=document.createElement(tag);e.textContent=t;e.className=c;p.append(e);return e}
+function btn(p,t,f,c){let b=add(p,'button',t,c);b.onclick=f;return b}
+function pick(r){current=r;if(narrow())$('side').hidden=true;draw()}
+function draw(){
+let l=$('list'),a=$('actions'),g=$('log'),r=current;
+l.replaceChildren();a.replaceChildren();a.hidden=true;g.replaceChildren();
+function group(f){rows.filter(f).forEach(x=>btn(l,x.name,()=>pick(x),x===r?'chosen':''))}
+add(l,'small','ACTIVE');group(x=>!x.s&&!x.h);
+btn(l,(expanded?'▾':'▸')+'  Settled  ·  '+rows.filter(x=>x.s&&!x.h).length,()=>{expanded=!expanded;draw()});
+if(expanded)group(x=>x.s&&!x.h);
+btn(l,(archive?'▾':'▸')+'  Archive',()=>{archive=!archive;draw()});if(archive)group(x=>x.h);
+$('titlebox').textContent=r.name;$('menu').hidden=r.h;
+if(!r.s)btn(a,'Settle',()=>{r.s=expanded=true;draw()});
+btn(a,'Archive',()=>{r.h=archive=true;draw()});
+if(r.q){add(g,'div',r.q,'mine');add(g,'b','◆  Goblin GPT');r.a.forEach((v,i)=>{let e=add(g,'div',v,'reply');if(i===1)e.style.cssText='white-space:pre-line;border-left:2px solid #997742;padding-left:14px;color:#d9b675'})}
+r.msg.forEach(m=>add(g,'div',m,'mine'));
+$('draft').hidden=r.h;$('draft').value=r.draft;$('send').textContent=r.h?'Restore thread':'↑';$('send').setAttribute('aria-label',r.h?'Restore thread':'Send');g.scrollTop=g.scrollHeight}
+$('toggle').onclick=()=>{$('side').hidden=!$('side').hidden};
+$('menu').onclick=()=>{$('actions').hidden=!$('actions').hidden};
+$('create').onclick=()=>{rows.unshift({name:'New chat',msg:[],draft:''});pick(rows[0]);$('draft').focus()};
+$('draft').oninput=e=>current.draft=e.target.value;
+$('compose').onsubmit=e=>{e.preventDefault();let r=current;if(r.h){r.h=false;if(r.s)expanded=true}else if(r.draft.trim()){if(!r.q&&!r.msg.length)r.name=r.draft.slice(0,22);r.msg.push(r.draft);r.draft='';r.s=false}draw()};
+$('reset').onclick=init;init()
+</script>
