@@ -19,6 +19,24 @@ public partial class MainWindow : Window
     Advisor? bot;
     bool busy, online, adjusted, updating, closed;
     string source = "";
+    string gameplay="", browsing="";
+    bool playing;
+    long nextMaintenance, minute;
+    bool? simulatedGame;
+    static bool Running()
+    {
+        bool found=false;
+        foreach(var process in System.Diagnostics.Process.GetProcessesByName("Wow"))
+        {
+            using(process)
+            {
+                try { found |= process.MainModule?.FileName.Contains(@"\_forever_\",StringComparison.OrdinalIgnoreCase)==true; }
+                catch(System.ComponentModel.Win32Exception) { found=true; }
+                catch(InvalidOperationException) {}
+            }
+        }
+        return found;
+    }
     List<string> sources = [], items = [];
 
     public MainWindow(string? preview = null)
@@ -33,11 +51,22 @@ public partial class MainWindow : Window
         };
         Units.ItemsSource = new[] { "Stack buyout", "Unit buyout" };
         Fees.ItemsSource = new[] { "5% cut", "15% cut" };
-        Units.SelectedIndex = Fees.SelectedIndex = 0;
+        Units.SelectedIndex=db.Preference("unit")=="1"?1:0;
+        Fees.SelectedIndex=db.Preference("fee")=="1"?1:0;
         Question.TextChanged += (_, _) => Hint.Visibility = Question.Text.Length == 0 ? Visibility.Visible : Visibility.Hidden;
+        gameplay=db.Preference("gameplay");
         Refresh();
         foreach (var selector in new[] { Characters, Fees, Units })
-            selector.SelectionChanged += (_, _) => { if (!updating) LoadSnapshot(); };
+            selector.SelectionChanged += (_, _) => { if (!updating) {
+                if(selector==Units || selector==Fees)
+                    db.Preference(selector==Units?"unit":"fee",selector.SelectedIndex.ToString());
+                if(selector==Characters) {
+                    browsing="";
+                    gameplay=Characters.SelectedIndex<=0?"":SelectedSource;
+                    db.Preference("gameplay",gameplay);
+                }
+                LoadSnapshot();
+            } };
         if (preview == null) Loaded += Connect;
         else { Auth.Content = "ChatGPT ✓"; Note.Text = Disclaimer; }
         timer.Tick += (_, _) => Refresh();
@@ -64,6 +93,11 @@ public partial class MainWindow : Window
     void Refresh()
     {
         if (busy || closed) return;
+        bool wasPlaying=playing;
+        playing=simulatedGame??Running();
+        if(playing) browsing="";
+        bool expired=false;
+        if(Store.Now>=nextMaintenance) { expired=db.Expire(); nextMaintenance=Store.Now+60; }
         HashSet<string> changed = [];
         try
         {
@@ -77,17 +111,21 @@ public partial class MainWindow : Window
                 }
         }
         catch (IOException) { Note.Text = "Could not read WoW files. Retrying shortly."; }
-        if (source == "" || changed.Count > 0)
+        if (source == "" || changed.Count > 0 || playing!=wasPlaying || expired)
         {
             updating = true;
-            bool follow = Characters.SelectedIndex <= 0;
+            string desired=browsing!=""?browsing:gameplay;
             sources = db.Sources();
             Characters.ItemsSource = sources.Select(s => s == "demo" ? "Demo · sample prices" :
                 $"{Directory.GetParent(s)!.Parent!.Name} · {Directory.GetParent(s)!.Parent!.Parent!.Name}").Prepend("Auto · last synced").ToList();
-            Characters.SelectedIndex = follow ? 0 : sources.IndexOf(source) + 1;
+            Characters.SelectedIndex = sources.IndexOf(desired) + 1;
             updating = false;
-            if (source != SelectedSource || changed.Contains(source)) LoadSnapshot();
+            if (source != SelectedSource || changed.Contains(source) || expired) LoadSnapshot();
+            if(expired) SelectChat(db.Chats(source).Any(x=>x.Id==selected)?selected:null);
+            if(playing!=wasPlaying) Navigation();
+            foreach(var card in Chat.Children.OfType<Expander>()) UpdateCard(card);
         }
+        if(minute!=Store.Now/60) { minute=Store.Now/60; Navigation(); }
         UpdateStatus();
     }
     string SelectedSource => sources[Math.Max(0, Characters.SelectedIndex - 1)];
@@ -100,9 +138,15 @@ public partial class MainWindow : Window
         bool switched = source != SelectedSource;
         source = SelectedSource;
         bool unit = Units.SelectedIndex == 1;
-        ledger = new(db.Snapshot(source), unit, Fees.SelectedIndex == 0 ? 5 : 15)
+        string owner=source;
+        Ledger snapshot=null!;
+        ledger = snapshot = new Ledger(db.Snapshot(source), unit, Fees.SelectedIndex == 0 ? 5 : 15)
         {
-            PriceHistory = id => Dispatcher.Invoke(() => db.PriceHistory(source, id, unit))
+            PriceHistory = id => Dispatcher.Invoke(() => db.PriceHistory(owner, id, unit)),
+            Analyze = (action,term,offset,patch) => {
+                using var read=db.OpenReader();
+                return snapshot.Analytics(read,owner,unit,action,term,offset,patch);
+            }
         };
         adjusted = false;
         UpdateStatus();
@@ -126,13 +170,32 @@ public partial class MainWindow : Window
             File.SetLastWriteTimeUtc(file, stamp = stamp.AddSeconds(2));
             Refresh();
         }
+        simulatedGame=true;
         Sync("Alice");
+        long first=EnsureChat("Alice trading");
+        Append(first,"You","Check stock");
         Sync("Bob");
         if (!CharacterLabel.StartsWith("Bob ")) throw new Exception("Auto selection failed");
         Characters.SelectedIndex = 1;
         Sync("Alice");
         if (!CharacterLabel.StartsWith("Bob ")) throw new Exception("Manual selection changed");
+        long second=EnsureChat("Bob trade");
+        Append(second,"You","Review herbs");
+        if(Active.Children.Count!=1) throw new Exception("Online filter");
+        simulatedGame=false;
+        Refresh();
+        if(Active.Children.Count!=2) throw new Exception("Offline threads");
+        var card=(Grid)Active.Children[1];
+        ((Button)card.Children[0]).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        if(selected!=first || !CharacterLabel.StartsWith("Alice ")) throw new Exception("Offline chat context");
+        simulatedGame=true;
+        Refresh();
+        if(selected!=second || !CharacterLabel.StartsWith("Bob ")) throw new Exception("Gameplay selection");
         Characters.SelectedIndex = 0;
+        Append(first,"GoblinGPT",$"History\n[[trend:6359:{ledger.ScanTime}]]");
+        var chart=Chat.Children.OfType<Expander>().Single();
+        chart.IsExpanded=true;
+        UpdateLayout();
         if (!CharacterLabel.StartsWith("Alice ")) throw new Exception("Returning to Auto failed");
     }
     void TogglePin(object sender, RoutedEventArgs e)
@@ -232,6 +295,8 @@ public partial class MainWindow : Window
             int first = Chat.Children.Count;
             Tools.Visibility = Visibility.Collapsed;
             Message(button.Content.ToString()!, report);
+            if(query.StartsWith("prices ") && ledger.Resolve(query[7..]) is int match && match>0)
+                AddChart(match,ledger.ScanTime);
             Chat.UpdateLayout();
             ((FrameworkElement)Chat.Children[first]).BringIntoView();
         });
@@ -269,7 +334,10 @@ public partial class MainWindow : Window
             Append(target,"You",bitmap == null ? q : "[Image attached]\n" + q);
             var context = (source == "demo" ? "Fictional demo. " : "") + (adjusted ? "Working estimates. " : "");
             var advisor = bot!;
-            var reply = await Task.Run(() => advisor.Ask(context + q, ledger, memory, bitmap == null ? null : EncodeImage(bitmap)));
+            var request=ledger;
+            var reply = await Task.Run(() => advisor.Ask(context + q, request, memory, bitmap == null ? null : EncodeImage(bitmap)));
+            foreach(int item in advisor.Inspected.Take(4))
+                reply+=$"\n[[trend:{item}:{request.ScanTime}]]";
             Append(target,"GoblinGPT",reply);
         });
     }

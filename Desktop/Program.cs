@@ -12,7 +12,15 @@ static class Program
         {
             if (args.Length > 0 && args[0] == "--test")
             {
-                Test(args.Contains("--live")).GetAwaiter().GetResult();
+                Test(args.Contains("--live"),args.Contains("--tools")).GetAwaiter().GetResult();
+                if(args.Contains("--research"))
+                {
+                    string research=Forever.Search("").GetAwaiter().GetResult();
+                    if(!research.Contains("https://us.forums.blizzard.com/en/wow/t/")) throw new Exception(research);
+                    Console.WriteLine("PASS Blizzard Forever search with source links");
+                }
+                if(args.Length==3 && args[1]=="--benchmark") Benchmark(args[2]);
+                if(args.Length==3 && args[1]=="--journal") CheckJournal(args[2]);
                 if (args.Length == 3 && args[1] == "--snapshot")
                 {
                     var snapshot = new Ledger(File.ReadAllText(args[2]));
@@ -62,7 +70,7 @@ static class Program
         }
     }
 
-    static async Task Test(bool live)
+    static async Task Test(bool live,bool tools)
     {
         static void Check(bool ok, string label)
         {
@@ -112,7 +120,10 @@ static class Program
             }
             using (var initial = new Store(temp.FullName))
             {
-                var id = initial.Chats("demo").Single().Id;
+                Check(initial.Chats("demo").Count==0 && initial.Chats("alt").Count==0,"legacy chat reset");
+                var id = initial.Create("demo","Margin");
+                initial.Save(id,"You","margin");
+                initial.Save(id,"GoblinGPT","84g");
                 initial.State(id,true,true);
                 initial.Save(id,"You","must not save");
             }
@@ -143,6 +154,13 @@ static class Program
             long chat = db.Create(path,"Test");
             db.Save(chat, "You", "Hello");
             Check(db.History(chat).Single() == ("You", "Hello"), "chat history");
+            AnalyticsTests(db,path);
+            if(tools)
+            {
+                using var a=new Advisor(temp.FullName);
+                await a.Initialize();
+                Check((await a.StartThread()).Length>0,"Codex app-server accepted analytics and research tools");
+            }
             if (live)
             {
                 using var a = new Advisor(temp.FullName);
@@ -151,6 +169,92 @@ static class Program
                 Console.WriteLine(await a.Ask("Fictional demo. What should I do with my Firefin Snappers?", demo));
                 Console.WriteLine(await a.Ask("What about zero spending?", demo));
             }
+        }
+        finally { temp.Delete(true); }
+    }
+
+    static void AnalyticsTests(Store db,string path)
+    {
+        static void Assert(bool pass,string name)
+        {
+            if(!pass) throw new Exception(name);
+            Console.WriteLine("PASS "+name);
+        }
+        long now=Store.Now;
+        string alt=path+".alt";
+        string batch=System.Text.RegularExpressions.Regex.Replace(Ledger.Demo,@"M\|\d+\|4",$"M|{now}|4|3").Replace("}",$$"""
+            "J|1|{{now-172800}}|2|6359,10,20000,2",
+            "J|2|{{now-86400}}|2|6359,10,20000,2",
+            "E|1|{{now-20}}|sale|6359|2|3800|invoice",
+            "E|2|{{now-61*86400}}|sale|6359|2|3800|expired",
+            }
+            """);
+        File.WriteAllText(alt,batch);
+        db.Import(alt);
+        File.SetLastWriteTimeUtc(alt,DateTime.UtcNow.AddSeconds(1));
+        db.Import(alt);
+        using var read=db.OpenReader();
+        var points=read.Series(alt,6359,false);
+        Assert(points.Count==3 && points[0].Quantity==20 && read.Series(path,6359,false).Count==1,"replay, recovery, character isolation");
+        Assert(Ledger.MatchedSales([new(now,"sale",42,2,500,""),new(now-1,"purchase",42,3,-600,"")]).Contains("+0g 1s 0c"),"partial purchase lot and net proceeds");
+        Assert(read.Entries(alt).Count==1,"expired event and duplicate invoice excluded");
+        var l=new Ledger(Ledger.Demo.Replace("|4\"","|5\"").Replace("}","\"A|6359|200|999999\",}"));
+        var signal=l.Value(6359,points,read.Entries(alt));
+        Assert(signal.Quantity==1 && signal.Spend==1000 && signal.Gain>0,"expensive bulk supply excluded");
+        Assert(l.Value(6359,points,[],now-100).Quantity==0,"insufficient post-patch evidence");
+        Assert(l.Analytics(read,alt,false,"valuation","",0).Contains("Firefin"),"ranked opportunities");
+        Assert(l.Analytics(read,alt,false,"recipes","",0).Contains("Fire Oil"),"recipe history");
+        File.WriteAllText(alt,batch.Replace("J|1|","J|99|").Replace("20000,2","20000,1"));
+        try { db.Import(alt); throw new InvalidOperationException("bad scan accepted"); }
+        catch(InvalidDataException) {}
+        Assert(read.Series(alt,6359,false).Count==3,"malformed journal rolled back");
+        var chat=db.Create(alt,"Expired question");
+        db.Save(chat,"You","Expired question");
+        for(int i=0;i<9;i++) db.Save(chat,"You","Recent");
+        db.Recall(chat);
+        using(var con=new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={Path.Combine(Path.GetDirectoryName(path)!,"ledger.sqlite")};Pooling=False"))
+        {
+            con.Open();
+            using var age=con.CreateCommand();
+            age.CommandText="UPDATE messages SET at=1 WHERE body='Expired question'; UPDATE scans SET at=1 WHERE seq=1";
+            age.ExecuteNonQuery();
+        }
+        db.Expire();
+        Assert(!db.Recall(chat).Context().Contains("Expired") && db.Chats(alt).Single().Title=="Recent" &&
+            db.Series(alt,6359,false).Count==2,"expired chats, cached highlights, titles and scan detail");
+    }
+
+    static void CheckJournal(string file)
+    {
+        var temp=Directory.CreateTempSubdirectory("GoblinJournal");
+        try
+        {
+            using var db=new Store(temp.FullName);
+            db.Import(file);
+            var l=new Ledger(db.Snapshot(file));
+            if(db.Series(file,42,false).Count!=2 || db.Entries(file).Count!=7 ||
+                !l.Analytics(db,file,false,"events","recipe",0).Contains("Standard inputs"))
+                throw new Exception("Lua journal import");
+            Console.WriteLine("PASS Lua to SQLite with two scans, seven records and recipe costs");
+        }
+        finally { temp.Delete(true); }
+    }
+    static void Benchmark(string file)
+    {
+        var temp=Directory.CreateTempSubdirectory("GoblinBenchmark");
+        try
+        {
+            var sw=System.Diagnostics.Stopwatch.StartNew();
+            using var db=new Store(temp.FullName);
+            db.Import(file);
+            Console.WriteLine($"Real import {sw.ElapsedMilliseconds}ms, SQLite {new FileInfo(Path.Combine(temp.FullName,"ledger.sqlite")).Length} bytes");
+            string path=Path.Combine(temp.FullName,"fixture");
+            long now=Store.Now;
+            string rows=string.Join(",",Enumerable.Range(1,60*96-1).Select(i=>$"\"J|{i}|{now-i*900}|2|6359,10,20000,2\""));
+            File.WriteAllText(path,Ledger.Demo.Replace("}",rows+"}"));
+            sw.Restart();
+            db.Import(path);
+            Console.WriteLine($"60-day fixture {db.Series(path,6359,false).Count} observations in {sw.ElapsedMilliseconds}ms");
         }
         finally { temp.Delete(true); }
     }

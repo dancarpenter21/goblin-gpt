@@ -9,6 +9,7 @@ local frame = CreateFrame("Frame")
 local session, active
 local queue, quotes = {}, {}
 
+function addon.crateBusy() return session and (active or #queue>0) end
 local history = {}
 local function trace(message)
     if #history >= 80 then table.remove(history, 1) end

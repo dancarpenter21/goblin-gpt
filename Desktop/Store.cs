@@ -2,7 +2,7 @@ using Microsoft.Data.Sqlite;
 using System.Text.RegularExpressions;
 namespace GoblinGPT;
 
-sealed class Store : IDisposable
+sealed partial class Store : IDisposable
 {
     readonly SqliteConnection db;
     public Store(string home)
@@ -15,21 +15,8 @@ sealed class Store : IDisposable
             CREATE TABLE IF NOT EXISTS history(source TEXT,speaker TEXT,message TEXT);
             """);
         init.ExecuteNonQuery();
-        using var migrate = Command("""
-            BEGIN IMMEDIATE;
-            CREATE TABLE IF NOT EXISTS chats(id INTEGER PRIMARY KEY, source TEXT, title TEXT,
-                settled INTEGER DEFAULT 0, archived INTEGER DEFAULT 0, legacy INTEGER, UNIQUE(source,legacy));
-            CREATE TABLE IF NOT EXISTS messages(id INTEGER PRIMARY KEY, chat INTEGER REFERENCES chats(id),
-                speaker TEXT, body TEXT, original INTEGER UNIQUE);
-            CREATE TABLE IF NOT EXISTS highlights(chat INTEGER PRIMARY KEY, older_count INTEGER, summary TEXT);
-            CREATE INDEX IF NOT EXISTS transcript ON messages(chat,id);
-            INSERT OR IGNORE INTO chats(source,title,legacy) SELECT DISTINCT source,'Earlier conversations',1 FROM history;
-            INSERT OR IGNORE INTO messages(chat,speaker,body,original)
-                SELECT c.id,h.speaker,h.message,h.rowid FROM history h JOIN chats c
-                ON c.source=h.source AND c.legacy=1 ORDER BY h.rowid;
-            COMMIT;
-            """);
-        migrate.ExecuteNonQuery();
+        InitializeHistory();
+        Expire();
     }
     SqliteCommand Command(string sql, params object[] args)
     {
@@ -60,52 +47,30 @@ sealed class Store : IDisposable
         long stamp = Stamp();
         using var lookup = Command("SELECT 1 FROM snapshots WHERE source=$0 AND stamp=$1", path, stamp);
         if (lookup.ExecuteScalar() != null) return false;
+        if (stamp / 1000000000 < Cutoff) return false;
         var data = File.ReadAllText(path);
-        _ = new Ledger(data);
         if (Stamp() != stamp) throw new IOException("Export still changing.");
-        using var save = Command("""
-            INSERT OR IGNORE INTO snapshots VALUES ($0,$1,$2);
-            DELETE FROM snapshots WHERE source=$0 AND stamp NOT IN
-              (SELECT stamp FROM snapshots WHERE source=$0 ORDER BY stamp DESC LIMIT 10);
-            """, path, stamp, data);
-        save.ExecuteNonQuery();
+        ImportBatch(path,stamp,data);
         return true;
     }
     public string PriceHistory(string source, int item, bool unit)
     {
-        using var cmd = Command("SELECT data FROM snapshots WHERE source=$0 ORDER BY stamp DESC LIMIT 10", source);
-        using var reader = cmd.ExecuteReader();
-        var offers = new Regex($"\"A\\|{item}\\|(\\d+)\\|(\\d+)\"");
-        HashSet<long> seen = [];
-        List<string> rows = [];
-        while (reader.Read())
-        {
-            string data = reader.GetString(0);
-            var stamp = Regex.Match(data, "\"M\\|(\\d+)\\|");
-            if (!stamp.Success || !long.TryParse(stamp.Groups[1].Value, out long time) || !seen.Add(time)) continue;
-            long? lowest = null;
-            foreach (Match offer in offers.Matches(data))
-            {
-                long cost = long.Parse(offer.Groups[2].Value);
-                if (!unit) cost /= long.Parse(offer.Groups[1].Value);
-                lowest = Math.Min(lowest ?? cost, cost);
-            }
-            rows.Add($"{DateTimeOffset.FromUnixTimeSeconds(time).LocalDateTime:MMM dd HH:mm} · " +
-                (lowest.HasValue ? Ledger.Money(lowest.Value) : "No buyout"));
-        }
-        return rows.Count == 0 ? "" : "\n\nLowest asks per unit by scan\n" + string.Join("\n", rows);
+        var rows = Series(source,item,unit).TakeLast(20).Reverse().Select(x =>
+            $"{DateTimeOffset.FromUnixTimeSeconds(x.At).LocalDateTime:MMM dd HH:mm} · {Ledger.Money(x.Ask)} · {x.Quantity} available");
+        return "\n\nLowest observed asks per unit by scan\n" + string.Join("\n", rows);
     }
 
-    public record Chat(long Id, string Title, bool Settled, bool Archived);
-    public List<Chat> Chats(string source)
+    public record Chat(long Id, string Title, bool Settled, bool Archived,string Source,long Last);
+    public List<Chat> Chats(string source, bool all=false)
     {
         using var cmd = Command("""
-            SELECT id,title,settled,archived FROM chats WHERE source=$0
+            SELECT id,title,settled,archived,source,coalesce((SELECT max(at) FROM messages WHERE chat=chats.id),unixepoch())
+            FROM chats WHERE source=$0 OR ($1 AND source!='demo')
             ORDER BY (SELECT max(id) FROM messages WHERE chat=chats.id) DESC,id DESC
-            """, source);
+            """, source,all);
         using var reader = cmd.ExecuteReader();
         List<Chat> result = [];
-        while (reader.Read()) result.Add(new(reader.GetInt64(0), reader.GetString(1), reader.GetBoolean(2), reader.GetBoolean(3)));
+        while (reader.Read()) result.Add(new(reader.GetInt64(0), reader.GetString(1), reader.GetBoolean(2), reader.GetBoolean(3),reader.GetString(4),reader.GetInt64(5)));
         return result;
     }
     public long Create(string source, string title)
@@ -130,7 +95,7 @@ sealed class Store : IDisposable
     {
         using var cmd = Command("""
             BEGIN;
-            INSERT INTO messages(chat,speaker,body) SELECT id,$1,$2 FROM chats WHERE id=$0 AND archived=0;
+            INSERT INTO messages(chat,speaker,body,at) SELECT id,$1,$2,unixepoch() FROM chats WHERE id=$0 AND archived=0;
             UPDATE chats SET settled=0 WHERE id=$0 AND $1='You' AND archived=0;
             COMMIT;
             """, id,speaker,msg);

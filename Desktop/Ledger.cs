@@ -14,8 +14,8 @@ sealed partial class Ledger
         }
         """;
     static long Now => DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-    record Recipe(int Output, int Yield, Dictionary<int, int> Needs);
-    record Stack(int Item, int Size, long Cost);
+    record Recipe(int Output, int Yield, Dictionary<int, int> Needs, int Id=0);
+    internal record Stack(int Item, int Size, long Cost);
     readonly List<Recipe> recipes = [];
     readonly Dictionary<int,string> learned = [];
     readonly HashSet<int> supported = [];
@@ -84,7 +84,7 @@ sealed partial class Ledger
                     if (I(3) <= 0 || needs.Count == 0 || needs.Any(x => x.Key <= 0 || x.Value <= 0))
                         throw new InvalidDataException("Invalid recipe");
                     supported.Add(I(1));
-                    recipes.Add(new(I(2), I(3), needs));
+                    recipes.Add(new(I(2), I(3), needs,I(1)));
                     break;
             }
         }

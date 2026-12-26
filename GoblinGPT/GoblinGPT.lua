@@ -2,6 +2,11 @@ local _, addon = ...
 local frame = CreateFrame("Frame")
 local AH, T = C_AuctionHouse, C_TradeSkillUI
 local db, active, open
+local retry,failures = 0,0
+local function backoff()
+    failures=math.min(5,failures+1)
+    retry=time()+math.min(900,30*2^failures)
+end
 function addon.scanning() return active ~= nil end
 local panel = CreateFrame("Frame", nil, UIParent)
 panel:SetSize(330, 166)
@@ -79,6 +84,7 @@ local function bags()
     for bag=0,NUM_BAG_SLOTS do readBag(bag) end
     local reagentBag = Enum and Enum.BagIndex and Enum.BagIndex.ReagentBag
     if reagentBag and reagentBag > NUM_BAG_SLOTS then readBag(reagentBag) end
+    addon.observe(counts,bound)
     db.bags = {}
     db.bound = {}
     for id,n in pairs(bound) do table.insert(db.bound,"U|"..id.."|"..n) end
@@ -120,7 +126,12 @@ local function recipes()
                         table.insert(row,slot.quantityRequired or 1)
                     end
                 end
-                db.recipes[id] = ok and #row>4 and table.concat(row,"|") or nil
+                local nextRecipe=ok and #row>4 and table.concat(row,"|") or nil
+            if nextRecipe and db.recipeVersions[id]~=table.concat(row,",") then
+                addon.record("formula",s.outputItemID,s.quantityMin or 1,0,table.concat(row,","))
+                db.recipeVersions[id]=table.concat(row,",")
+            end
+            db.recipes[id]=nextRecipe
             end
         elseif info then db.recipes[id]=nil end
     end
@@ -132,6 +143,7 @@ local function received()
     if not active or active.reading then return end
     local scan, total, i, rows = active, AH.GetNumReplicateItems(), 0, {}
     scan.reading = true
+    local grouped = {}
     local function chunk()
         if active ~= scan then return end
         local stop = math.min(i+800,total)
@@ -139,6 +151,8 @@ local function received()
             local name,_,n,_,_,_,_,_,_,buy,_,_,_,_,_,_,id = AH.GetReplicateItemInfo(i)
             if id and n and n>0 and buy and buy>0 then
                 rows[#rows+1] = table.concat({"A",id,n,buy},"|")
+                local key=id..","..n..","..buy
+                grouped[key]=(grouped[key] or 0)+1
                 if name then remember(id,name) end
             end
             i=i+1
@@ -149,11 +163,25 @@ local function received()
             return
         end
         active=nil
-        update(#rows==0 and "No buyouts. Previous scan retained." or "Scan complete! Type /reload to save.")
-        if #rows==0 then say("No buyouts returned. Retained previous scan."); return end
+        if #rows==0 then
+            backoff()
+            addon.record("scan-empty",0,0,0,"unverified")
+            update("No buyouts. Previous scan retained.")
+            return
+        end
+        local stamp=time()
+        db.scanSeq=(db.scanSeq or 0)+1
+        local packed={}
+        for key,n in pairs(grouped) do packed[#packed+1]=key..","..n end
+        table.insert(db.batch,table.concat({"J",db.scanSeq,stamp,#rows,table.concat(packed,";")},"|"))
         db.market=rows
-        db.stamp="M|"..time().."|"..#rows
+        db.stamp="M|"..stamp.."|"..#rows.."|"..db.scanSeq
+        -- Replication is independently throttled from ordinary searches.
+        db.nextScan=stamp+900
+        failures=0
+        update("Scan complete.")
         bags()
+        if scan.auto then return end
         say("Scan complete: "..#rows.." listings captured. Type /reload in chat to save them.")
         StaticPopup_Show("GOBLINGPT_SYNC",#rows)
         if SOUNDKIT and SOUNDKIT.READY_CHECK then PlaySound(SOUNDKIT.READY_CHECK) end
@@ -177,23 +205,25 @@ SlashCmdList.GOBLINGPT=function(msg)
         if active then say("Still scanning."); return end
         bags()
         StaticPopup_Show("GOBLINGPT_SYNC",#db.market)
-    elseif msg=="scan" or msg=="" then
+    elseif msg=="scan" or msg=="" or msg=="auto" then
         if not open then say("Open the auction house first. Use /goblin sync for bags only."); return end
         if active then say("Already scanning."); return end
-        local scan={}
+        local scan={auto=msg=="auto"}
         active=scan
-        StaticPopup_Hide("GOBLINGPT_SYNC")
-        panel:Show()
+        if not scan.auto then StaticPopup_Hide("GOBLINGPT_SYNC"); panel:Show() end
         update("Waiting for auction data. Keep the AH open.")
-        say("Reading auctions. Keep the auction house open.")
+        if not scan.auto then say("Reading auctions. Keep the auction house open.") end
         C_Timer.After(90,function()
             if active==scan and not scan.reading then
                 active=nil
                 update("No auction data received within 90 seconds.")
+                backoff()
+                if scan.auto then return end
                 say("No auction data received within 90 seconds. Previous scan retained. Try again later.")
             end
         end)
-        AH.ReplicateItems()
+        local ok=pcall(AH.ReplicateItems)
+        if not ok then active=nil; backoff(); update("Scan unavailable.") end
     elseif msg=="reset" then
         db.recipes,db.learned,db.professions,db.recipeTime={},{},{},nil
         update("Recipes cleared. Reopen professions.")
@@ -209,6 +239,25 @@ frame:SetScript("OnEvent",function(_,e,id,success)
         playerLabel:SetText(UnitName("player").." - "..GetRealmName())
         GoblinLedger=GoblinLedger or {market={},recipes={},names={}}
         db=GoblinLedger
+        db.previous={}
+        for _,row in ipairs(db.batch or {}) do
+            if tonumber(row:match("^J|%d+|(%d+)"))>=time()-60*86400 then
+                db.previous[#db.previous+1]=row
+            end
+        end
+        if db.stamp and tonumber(db.stamp:match("^M|(%d+)"))<time()-60*86400 then
+            db.stamp=nil
+            db.market={}
+        end
+        db.batch={}
+        addon.startLedger(db,clean,remember)
+        C_Timer.NewTicker(2,function()
+            if not open or active or time()<math.max(retry,db.nextScan or 0) then return end
+            if addon.crateBusy and addon.crateBusy() then return end
+            if AH.IsThrottledMessageSystemReady and not AH.IsThrottledMessageSystemReady() then return end
+            SlashCmdList.GOBLINGPT("auto")
+        end)
+        db.recipeVersions=db.recipeVersions or {}
         db.learned=db.learned or {}
         db.professions=db.professions or {}
         for id in pairs(addon.bundles) do remember(id) end
@@ -223,7 +272,7 @@ frame:SetScript("OnEvent",function(_,e,id,success)
         update("Ready to scan.")
         panel:Show()
     elseif e=="AUCTION_HOUSE_CLOSED" then
-        if active then
+        if active and not active.auto then
             say("Scan cancelled: auction house closed. Reopen it and use /goblin scan.")
             progress:SetText("Scan cancelled. Reopen the auction house.")
         else panel:Hide() end

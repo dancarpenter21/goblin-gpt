@@ -46,7 +46,7 @@ public partial class MainWindow
     }
     void Navigation()
     {
-        var chats = db.Chats(source);
+        var chats = db.Chats(source,!playing);
         current = chats.Find(c => c.Id == selected);
         Heading.Text = current?.Title ?? "New chat";
         bool archived = current?.Archived == true;
@@ -62,14 +62,7 @@ public partial class MainWindow
         {
             bool chosen = chat.Id == selected;
             var panel = chat.Archived ? Archived : chat.Settled ? Settled : Active;
-            var button = new Button {
-                Content = new TextBlock { Text = chat.Title, TextTrimming = TextTrimming.CharacterEllipsis },
-                HorizontalContentAlignment = HorizontalAlignment.Left, ToolTip = chat.Title,
-                Background = chosen ? Ink("#263526") : Brushes.Transparent,
-                Foreground = chosen ? Ink("#BCDF97") : Foreground
-            };
-            button.Click += (_,_) => SelectChat(chat.Id);
-            panel.Children.Add(button);
+            panel.Children.Add(ThreadCard(chat,chosen));
             if (chosen && chat.Archived) ArchiveGroup.IsExpanded = true;
             else if (chosen && chat.Settled) SettledGroup.IsExpanded = true;
         }
@@ -107,6 +100,8 @@ public partial class MainWindow
     void Message(string speaker,string msg)
     {
         bool mine = speaker == "You";
+        var markers=System.Text.RegularExpressions.Regex.Matches(msg,@"\n\[\[trend:(\d+):(\d+)\]\]");
+        if(!mine && markers.Count>0) msg=msg[..markers[0].Index];
         if (!mine) Chat.Children.Add(new TextBlock {
             Text = "◆  " + (speaker == "GoblinGPT" ? "Goblin GPT" : speaker),
             Foreground = Ink("#A8D977"), FontWeight = FontWeights.SemiBold
@@ -121,6 +116,10 @@ public partial class MainWindow
                 BorderThickness = new Thickness(0), Background = Brushes.Transparent,
                 Foreground = Foreground, IsTabStop = false }
         });
+        if(!mine)
+            foreach(System.Text.RegularExpressions.Match m in markers.Take(4))
+                if(int.TryParse(m.Groups[1].Value,out var item) && long.TryParse(m.Groups[2].Value,out var at) && at<=Store.Now+86400)
+                    AddChart(item,at);
         Scroll.ScrollToEnd();
     }
 
