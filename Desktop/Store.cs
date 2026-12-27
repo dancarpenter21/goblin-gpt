@@ -91,14 +91,22 @@ sealed partial class Store : IDisposable
         while (reader.Read()) result.Add((reader.GetString(0),reader.GetString(1)));
         return result;
     }
-    public void Save(long id, string speaker, string msg)
+    // Only the transcript UI needs image data. Recall stays text-only.
+    public IEnumerable<(string Speaker,string Body,byte[]? Preview)> Transcript(long id)
+    {
+        using var cmd = Command("SELECT speaker,body,preview FROM messages WHERE chat=$0 ORDER BY id", id);
+        using var reader = cmd.ExecuteReader();
+        while (reader.Read())
+            yield return (reader.GetString(0), reader.GetString(1), reader.IsDBNull(2) ? null : (byte[])reader[2]);
+    }
+    public void Save(long id, string speaker, string msg, byte[]? preview = null)
     {
         using var cmd = Command("""
             BEGIN;
-            INSERT INTO messages(chat,speaker,body,at) SELECT id,$1,$2,unixepoch() FROM chats WHERE id=$0 AND archived=0;
+            INSERT INTO messages(chat,speaker,body,at,preview) SELECT id,$1,$2,unixepoch(),$3 FROM chats WHERE id=$0 AND archived=0;
             UPDATE chats SET settled=0 WHERE id=$0 AND $1='You' AND archived=0;
             COMMIT;
-            """, id,speaker,msg);
+            """, id,speaker,msg,(object?)preview ?? DBNull.Value);
         cmd.ExecuteNonQuery();
     }
     public Memory Recall(long id)

@@ -113,8 +113,8 @@
     <DockPanel>
      <DockPanel Name="Attachment" DockPanel.Dock="Top" Visibility="Collapsed" Margin="4,0,4,8">
       <Button DockPanel.Dock="Right" Content="Remove" Click="RemoveImage"/>
-      <Image Name="Thumbnail" Width="100" Height="65" Stretch="Uniform" Margin="0,0,8,0"/>
-      <TextBlock Text="Image included with your next message" TextWrapping="Wrap" VerticalAlignment="Center" Foreground="#B4D3C8"/>
+      <Image Name="Thumbnail" Width="100" Height="65" Stretch="Uniform" Margin="0,0,8,0" Cursor="Hand" ToolTip="Enlarge original" MouseLeftButtonUp="EnlargeDraft"/>
+      <TextBlock Text="Sends the original. Saves a local preview for 60 days." TextWrapping="Wrap" VerticalAlignment="Center" Foreground="#B4D3C8"/>
      </DockPanel>
      <Button DockPanel.Dock="Left" Content="&#x25A7;" ToolTip="Paste image (Ctrl+V) or drop an image file into the message box" Click="PasteImage"/>
      <Button Name="Send" Content="&#x2191;" ToolTip="Send" Foreground="#15210F" Background="#ABD878" Click="Ask" DockPanel.Dock="Right" FontWeight="Bold"/>

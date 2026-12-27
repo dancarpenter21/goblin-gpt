@@ -331,11 +331,17 @@ public partial class MainWindow : Window
         await Run("Consulting your goblin…", async () =>
         {
             var memory = db.Recall(target);
-            Append(target,"You",bitmap == null ? q : "[Image attached]\n" + q);
             var context = (source == "demo" ? "Fictional demo. " : "") + (adjusted ? "Working estimates. " : "");
             var advisor = bot!;
             var request=ledger;
-            var reply = await Task.Run(() => advisor.Ask(context + q, request, memory, bitmap == null ? null : EncodeImage(bitmap)));
+            byte[]? png = null, preview = null;
+            if (bitmap != null)
+            {
+                (png, preview) = await Task.Run(() => PrepareImage(bitmap));
+                if (closed) return;
+            }
+            Append(target,"You",bitmap == null ? q : ImageMarker + q, preview);
+            var reply = await Task.Run(() => advisor.Ask(context + q, request, memory, png));
             foreach(int item in advisor.Inspected.Take(4))
                 reply+=$"\n[[trend:{item}:{request.ScanTime}]]";
             Append(target,"GoblinGPT",reply);

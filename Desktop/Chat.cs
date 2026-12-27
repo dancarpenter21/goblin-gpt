@@ -38,7 +38,7 @@ public partial class MainWindow
         Navigation();
         Chat.Children.Clear();
         if (id is long key)
-            foreach (var line in db.History(key)) Message(line.Speaker,line.Body);
+            foreach (var line in db.Transcript(key)) Message(line.Speaker,line.Body,line.Preview);
         else Message("Goblin GPT", source == "demo"
             ? "Try asking what to craft with Firefin Snappers. Demo prices are fictional."
             : "Time is money, friend! What would you like to trade?");
@@ -90,14 +90,14 @@ public partial class MainWindow
         }
         return selected.Value;
     }
-    void Append(long id,string speaker,string text)
+    void Append(long id,string speaker,string text,byte[]? preview = null)
     {
         if (closed) return;
-        db.Save(id,speaker,text);
-        if (selected == id) Message(speaker,text);
+        db.Save(id,speaker,text,preview);
+        if (selected == id) Message(speaker,text,preview);
         Navigation();
     }
-    void Message(string speaker,string msg)
+    void Message(string speaker,string msg,byte[]? preview = null)
     {
         bool mine = speaker == "You";
         var markers=System.Text.RegularExpressions.Regex.Matches(msg,@"\n\[\[trend:(\d+):(\d+)\]\]");
@@ -106,15 +106,22 @@ public partial class MainWindow
             Text = "◆  " + (speaker == "GoblinGPT" ? "Goblin GPT" : speaker),
             Foreground = Ink("#A8D977"), FontWeight = FontWeights.SemiBold
         });
+        var body = new StackPanel();
+        if (mine && preview != null && PreviewButton(preview) is Button button)
+        {
+            body.Children.Add(button);
+            if (msg.StartsWith(ImageMarker, StringComparison.Ordinal)) msg = msg[ImageMarker.Length..];
+        }
+        body.Children.Add(new TextBox { Text = msg, IsReadOnly = true, TextWrapping = TextWrapping.Wrap,
+            BorderThickness = new Thickness(0), Background = Brushes.Transparent,
+            Foreground = Foreground, IsTabStop = false });
         Chat.Children.Add(new Border {
             Background = mine ? Ink("#303533") : Brushes.Transparent,
             HorizontalAlignment = mine ? HorizontalAlignment.Right : HorizontalAlignment.Stretch,
             CornerRadius = new CornerRadius(13,13, mine ? 3 : 13,13),
             Padding = new Thickness(mine ? 12 : 0,7,mine ? 12 : 0,7),
             Margin = new Thickness(mine ? 30 : 0,3,0,17),
-            Child = new TextBox { Text = msg, IsReadOnly = true, TextWrapping = TextWrapping.Wrap,
-                BorderThickness = new Thickness(0), Background = Brushes.Transparent,
-                Foreground = Foreground, IsTabStop = false }
+            Child = body
         });
         if(!mine)
             foreach(System.Text.RegularExpressions.Match m in markers.Take(4))

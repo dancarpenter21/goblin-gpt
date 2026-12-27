@@ -1,5 +1,6 @@
 ﻿using System.Text.Json;
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -9,6 +10,7 @@ namespace GoblinGPT;
 public partial class MainWindow
 {
     readonly Dictionary<(string,long?),BitmapSource> imageDrafts = [];
+    const string ImageMarker = "[Image attached]\n";
 
     void ShowImage(BitmapSource? image)
     {
@@ -107,10 +109,86 @@ public partial class MainWindow
     static byte[] EncodeImage(BitmapSource image)
     {
         var encoder = new PngBitmapEncoder();
-        encoder.Frames.Add(BitmapFrame.Create(image));
+        // The default overload reads metadata from the UI thread's decoder even on a frozen frame.
+        encoder.Frames.Add(BitmapFrame.Create(image, null, null, null));
         using var stream = new MemoryStream();
         encoder.Save(stream);
         return stream.ToArray();
+    }
+
+    static (byte[] Png, byte[]? Preview) PrepareImage(BitmapSource image)
+    {
+        var png = EncodeImage(image);
+        try
+        {
+            double scale = 1280d / Math.Max(image.PixelWidth, image.PixelHeight);
+            BitmapSource small = scale < 1 ? new TransformedBitmap(image, new ScaleTransform(scale, scale)) : image;
+            var jpeg = new JpegBitmapEncoder { QualityLevel = 85 };
+            jpeg.Frames.Add(BitmapFrame.Create(small, null, null, null));
+            using var stream = new MemoryStream();
+            jpeg.Save(stream);
+            return (png, stream.ToArray());
+        }
+        catch (Exception ex) when (ex is NotSupportedException or ArgumentException or InvalidOperationException or System.Runtime.InteropServices.COMException)
+        {
+            // An unsupported preview format must not block sending the original.
+            return (png, null);
+        }
+    }
+
+    static BitmapImage DecodePreview(byte[] bytes, int limit = 0)
+    {
+        using var stream = new MemoryStream(bytes);
+        var image = new BitmapImage();
+        image.BeginInit();
+        image.CacheOption = BitmapCacheOption.OnLoad;
+        image.StreamSource = stream;
+        if (limit > 0)
+        {
+            using var header = new MemoryStream(bytes);
+            var frame = BitmapFrame.Create(header, BitmapCreateOptions.DelayCreation, BitmapCacheOption.None);
+            if (frame.PixelWidth > limit && frame.PixelWidth >= frame.PixelHeight) image.DecodePixelWidth = limit;
+            else if (frame.PixelHeight > limit) image.DecodePixelHeight = limit;
+        }
+        image.EndInit();
+        image.Freeze();
+        return image;
+    }
+
+    Button? PreviewButton(byte[] bytes)
+    {
+        BitmapImage thumbnail;
+        try { thumbnail = DecodePreview(bytes, 320); }
+        catch (Exception ex) when (ex is IOException or NotSupportedException or ArgumentException or System.Runtime.InteropServices.COMException)
+        {
+            return null; // Keep the attachment marker if the saved image is unreadable.
+        }
+        var button = new Button {
+            Content = new Image { Source = thumbnail, MaxWidth = 300, MaxHeight = 180, Stretch = Stretch.Uniform },
+            ToolTip = "Enlarge image", Padding = new Thickness(0), Margin = new Thickness(0,4,0,6),
+            HorizontalAlignment = HorizontalAlignment.Left
+        };
+        System.Windows.Automation.AutomationProperties.SetName(button, "Enlarge attached image");
+        button.Click += (_, _) => ShowViewer(DecodePreview(bytes));
+        return button;
+    }
+
+    void ShowViewer(BitmapSource image)
+    {
+        var viewer = new Window {
+            Owner = this, Title = $"GoblinGPT · {image.PixelWidth} × {image.PixelHeight} · Esc to close",
+            Background = Background, WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Width = Math.Min(SystemParameters.WorkArea.Width * .9, Math.Max(420, image.PixelWidth + 32)),
+            Height = Math.Min(SystemParameters.WorkArea.Height * .9, Math.Max(260, image.PixelHeight + 56)),
+            Content = new Image { Source = image, Stretch = Stretch.Uniform, Margin = new Thickness(8) }
+        };
+        viewer.PreviewKeyDown += (_, e) => { if (e.Key == Key.Escape) viewer.Close(); };
+        viewer.ShowDialog();
+    }
+
+    void EnlargeDraft(object sender, MouseButtonEventArgs e)
+    {
+        if (Thumbnail.Source is BitmapSource image) ShowViewer(image);
     }
 
     internal void CheckImages()
@@ -134,8 +212,32 @@ public partial class MainWindow
             throw new Exception("File drop filtering failed");
         AttachFile(path);
         File.Delete(path);
-        if (Thumbnail.Source is not BitmapSource { IsFrozen: true } dropped || EncodeImage(dropped).Length == 0)
+        if (Thumbnail.Source is not BitmapSource { IsFrozen: true } dropped)
             throw new Exception("Dropped image unavailable after closing file");
+        // Both clipboard PNGs and dropped files use a frame decoded on the UI thread.
+        var prepared = Task.Run(() => PrepareImage(dropped)).GetAwaiter().GetResult();
+        bytes = prepared.Png;
+        if (prepared.Preview == null || DecodePreview(prepared.Preview).PixelWidth != 1)
+            throw new Exception("Small preview missing or enlarged");
+        using var encoded = new MemoryStream(bytes);
+        var result = BitmapFrame.Create(encoded);
+        var pixel = new byte[3];
+        new FormatConvertedBitmap(result, PixelFormats.Bgr24, null, 0).CopyPixels(pixel, 3, 0);
+        if (!pixel.SequenceEqual(new byte[] { 0, 0, 255 })) throw new Exception("Image pixel changed");
+        var large = BitmapSource.Create(1920,1080,96,96,PixelFormats.Bgr32,null,new byte[1920*1080*4],1920*4);
+        using var source = new MemoryStream(EncodeImage(large));
+        var frame = BitmapFrame.Create(source, BitmapCreateOptions.None, BitmapCacheOption.OnLoad);
+        frame.Freeze();
+        var (full, preview) = Task.Run(() => PrepareImage(frame)).GetAwaiter().GetResult();
+        if (preview == null || DecodePreview(preview) is not { PixelWidth: 1280, PixelHeight: 720 } ||
+            DecodePreview(full).PixelWidth != 1920) throw new Exception("Incorrect attachment dimensions");
+        Append(original!.Value, "You", ImageMarker + "Check this", preview);
+        SelectChat(null);
+        SelectChat(original);
+        if (Chat.Children[^1] is not Border { Child: StackPanel panel } ||
+            panel.Children[0] is not Button { Content: Image { Source: BitmapSource { PixelWidth: 320 } } } ||
+            panel.Children[1] is not TextBox { Text: "Check this" })
+            throw new Exception("Saved image did not render with its message");
         ShowImage(null);
         var inputs = JsonSerializer.SerializeToElement(Advisor.Inputs("test",bytes));
         if (inputs[1].GetProperty("type").GetString() != "image" ||

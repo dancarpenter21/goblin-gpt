@@ -51,6 +51,8 @@ sealed partial class Store
             r.Close();
             Exec("DELETE FROM snapshots WHERE stamp < (SELECT max(s.stamp) FROM snapshots s WHERE s.source=snapshots.source)");
         }
+        if ((long)version.ExecuteScalar()! == 1)
+            Exec("ALTER TABLE messages ADD COLUMN preview BLOB; PRAGMA user_version=2;");
         tx.Commit();
     }
     public string Preference(string key)

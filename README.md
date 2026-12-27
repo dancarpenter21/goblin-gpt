@@ -2,7 +2,7 @@
 
 A Windows auction advisor for WoW Forever 16001. The addon collects scans and economic activity for each character. The desktop window calculates options locally and can discuss them through ChatGPT using the installed Codex app server. No API key, separate Codex window or local model required. Chat uses your Codex allowance.
 
-**Upgrade notice** — The first launch of this version clears existing local conversations, archives and summaries. It keeps character information and usable scans from the last 60 days. Close older desktop versions before upgrading. Do not run two desktop versions against the same database.
+**Upgrade notice** — The image preview update preserves conversations and archives from the 60-day history version. Upgrading directly from an older, pre-history database still resets conversations, archives and summaries while keeping character information and usable scans from the last 60 days. Close older desktop versions before upgrading. Do not run two desktop versions against the same database.
 
 ## First visit
 
@@ -24,7 +24,9 @@ The desktop **Crates** report uses the last synced auction scan. It lists held c
 
 Drag one PNG, JPEG, BMP, GIF or TIFF file onto the message box. Only the first frame is sent. Alternatively, copy an image or capture part of the screen with **Win+Shift+S**. Press **Ctrl+V** in the message box or click the paste-image button. Review the thumbnail, add an optional question and press Enter. A second image replaces the first. Use **Remove** to discard it before sending.
 
-Sending shares the image with ChatGPT. Crop out private information first. GoblinGPT keeps unsent images in memory per chat and stores only an attachment marker alongside the message in its local transcript. Paste the image again if you need the model to inspect it on a later turn.
+Click a draft thumbnail to inspect the original before sending. Sending shares the full-resolution image with ChatGPT. Crop out private information first. Unsent images stay in memory per chat.
+
+GoblinGPT saves a JPEG preview locally with each new image message (quality 85, longest edge up to 1280 pixels). Click the thumbnail in chat to enlarge it and press Esc to close. Previews expire with their messages after 60 days, including in archived chats. Older messages with only an attachment marker have no saved image. Follow-ups use text history only. Paste the image again if you need the model to inspect it on a later turn.
 
 ## Controls and privacy
 

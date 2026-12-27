@@ -35,9 +35,10 @@ static class Program
             if (args.Length == 2 && args[0] == "--preview")
             {
                 var temp = Directory.CreateTempSubdirectory("GoblinPreview");
+                MainWindow? window = null;
                 try
                 {
-                    var window = new MainWindow(temp.FullName);
+                    window = new MainWindow(temp.FullName);
                     window.WindowStartupLocation = WindowStartupLocation.Manual;
                     window.Left = -10000;
                     window.ShowInTaskbar = false;
@@ -55,10 +56,13 @@ static class Program
                     png.Save(file);
                     window.CheckImages();
                     window.CheckCharacterSelection();
-                    window.Close();
                     return 0;
                 }
-                finally { temp.Delete(true); }
+                finally
+                {
+                    window?.Close();
+                    temp.Delete(true);
+                }
             }
             return app.Run(new MainWindow());
         }
@@ -127,8 +131,26 @@ static class Program
                 initial.State(id,true,true);
                 initial.Save(id,"You","must not save");
             }
+            // Recreate the pre-preview schema with an existing archived conversation.
+            using (var old = new Microsoft.Data.Sqlite.SqliteConnection(
+                $"Data Source={Path.Combine(temp.FullName,"ledger.sqlite")};Pooling=False"))
+            {
+                old.Open();
+                using var downgrade = old.CreateCommand();
+                downgrade.CommandText = "ALTER TABLE messages DROP COLUMN preview; PRAGMA user_version=1;";
+                downgrade.ExecuteNonQuery();
+            }
+            using (var upgraded = new Store(temp.FullName))
+            {
+                var archived = upgraded.Chats("demo").Single();
+                Check(upgraded.Transcript(archived.Id).All(m => m.Preview == null), "existing messages upgrade without images");
+                var images = upgraded.Create("images","Screenshot");
+                upgraded.Save(images,"You","[Image attached]\nQuestion",[1,2,3]);
+                upgraded.State(images,true,true);
+            }
             using var db = new Store(temp.FullName);
             var previous = db.Chats("demo").Single();
+            Check(db.Transcript(db.Chats("images").Single().Id).Single().Preview is [1,2,3], "archived preview survives restart");
             Check(previous.Archived && previous.Settled &&
                 db.History(previous.Id).Select(x=>x.Body).SequenceEqual(new[]{"margin","84g"}), "migration, restart and archive");
             db.State(previous.Id,previous.Settled,false);
@@ -209,7 +231,7 @@ static class Program
         catch(InvalidDataException) {}
         Assert(read.Series(alt,6359,false).Count==3,"malformed journal rolled back");
         var chat=db.Create(alt,"Expired question");
-        db.Save(chat,"You","Expired question");
+        db.Save(chat,"You","Expired question",[4,5,6]);
         for(int i=0;i<9;i++) db.Save(chat,"You","Recent");
         db.Recall(chat);
         using(var con=new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={Path.Combine(Path.GetDirectoryName(path)!,"ledger.sqlite")};Pooling=False"))
@@ -220,6 +242,7 @@ static class Program
             age.ExecuteNonQuery();
         }
         db.Expire();
+        Assert(db.Transcript(chat).All(m => m.Preview == null), "preview expires with message");
         Assert(!db.Recall(chat).Context().Contains("Expired") && db.Chats(alt).Single().Title=="Recent" &&
             db.Series(alt,6359,false).Count==2,"expired chats, cached highlights, titles and scan detail");
     }
