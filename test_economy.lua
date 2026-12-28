@@ -4,6 +4,9 @@ local frames={}
 local function noop() end
 function CreateFrame()
     local f=setmetatable({},{__index=function() return noop end})
+    function f:Show() self.visible=true end
+    function f:Hide() self.visible=false end
+    function f:SetEnabled(v) self.enabled=v end
     function f:CreateTexture() return self end
     function f:CreateFontString() return self end
     function f:SetScript(name,fn) self[name]=fn end
@@ -20,8 +23,13 @@ function GetMoney() return 20000 end
 C_Item={GetItemNameByID=function() return "Ore" end}
 C_Container={GetContainerNumSlots=function() return 1 end,GetContainerItemInfo=noop}
 NUM_BAG_SLOTS=0
-local ticker,requests,popups=nil,0,0
-C_Timer={NewTicker=function(_,fn) ticker=fn end,After=noop}
+local timers,requests,popups={},0,0
+C_Timer={After=function(delay,fn) timers[delay]=fn end}
+StaticPopup_Hide=noop
+function hooksecurefunc(obj,key,fn)
+    local original=obj[key]
+    obj[key]=function() original(); fn() end
+end
 SlashCmdList={}
 StaticPopupDialogs={}
 function StaticPopup_Show() popups=popups+1 end
@@ -40,22 +48,39 @@ local function send(e)
 end
 send("PLAYER_LOGIN")
 send("AUCTION_HOUSE_SHOW")
-ticker()
-ticker()
-assert(requests==1)
+local panel,button=frames[3],frames[5]
+local function scan() SlashCmdList.GOBLINGPT("scan") end
+assert(panel.visible and button.enabled and requests==0)
+SlashCmdList.GOBLINGPT("auto")
+SlashCmdList.GOBLINGPT("")
+C_AuctionHouse.IsThrottledMessageSystemReady=function() return false end
+scan()
+assert(requests==0 and not addon.scanning())
+C_AuctionHouse.IsThrottledMessageSystemReady=nil
+button:OnClick()
+scan()
+assert(requests==1 and not button.enabled)
 send("REPLICATE_ITEM_LIST_UPDATE")
 assert(GoblinLedger.batch[1]=="J|1|"..start.."|2|42,5,1000,2")
-ticker()
-assert(requests==1)
-clock=clock+901
-ticker()
+send("AUCTION_HOUSE_CLOSED")
+clock=clock+899
+send("AUCTION_HOUSE_SHOW")
+scan()
+assert(not panel.visible and not button.enabled and requests==1)
+clock=clock+1
+timers[900]()
+assert(not panel.visible and button.enabled and requests==1)
+scan()
 send("REPLICATE_ITEM_LIST_UPDATE")
-assert(#GoblinLedger.batch==2 and popups==0)
-clock=clock+901
-ticker()
+assert(#GoblinLedger.batch==2 and popups==2)
+clock=clock+900
+scan()
 send("AUCTION_HOUSE_CLOSED")
 send("REPLICATE_ITEM_LIST_UPDATE")
-assert(#GoblinLedger.batch==2)
+send("AUCTION_HOUSE_SHOW")
+scan()
+assert(#GoblinLedger.batch==2 and requests==3 and not panel.visible)
+send("AUCTION_HOUSE_CLOSED")
 function GetInboxNumItems() return 1 end
 function GetInboxHeaderInfo() return nil,nil,"AH","Auction successful",1900,nil,29 end
 function GetInboxInvoiceInfo() return "seller","Ore","Buyer",2000,2000,10,100,nil,nil,nil,5 end
@@ -78,9 +103,10 @@ function GetMoney() return 19000 end
 addon.observe({[42]=10},{})
 assert(GoblinLedger.events[4]:find("|bag|42|10|0|vendor"))
 assert(GoblinLedger.events[5]:find("|gold|0|0|-1000|vendor",1,true))
+clock=clock+900
 send("AUCTION_HOUSE_SHOW")
 count=0
-ticker()
+scan()
 send("REPLICATE_ITEM_LIST_UPDATE")
 assert(#GoblinLedger.market==2 and #GoblinLedger.batch==0)
 for _,v in ipairs(GoblinLedger.events) do
@@ -102,3 +128,29 @@ if exportFile then
     f:write("}")
     f:close()
 end
+
+send("AUCTION_HOUSE_CLOSED")
+clock=clock+900
+send("AUCTION_HOUSE_SHOW")
+scan()
+assert(addon.scanning())
+clock=clock+90
+timers[90]()
+assert(not addon.scanning())
+send("AUCTION_HOUSE_CLOSED")
+send("AUCTION_HOUSE_SHOW")
+assert(not panel.visible and not button.enabled)
+send("AUCTION_HOUSE_CLOSED")
+clock=clock+810
+C_AuctionHouse.ReplicateItems() -- Another addon consumes the shared cooldown.
+GoblinLedger=nil
+send("PLAYER_LOGIN")
+send("AUCTION_HOUSE_SHOW")
+before=requests
+scan()
+assert(not panel.visible and requests==before)
+clock=clock+900
+send("AUCTION_HOUSE_CLOSED")
+send("AUCTION_HOUSE_SHOW")
+assert(panel.visible and button.enabled and requests==before)
+print("PASS timeout, other addon and account-wide cooldown")

@@ -39,7 +39,18 @@ class Tests(unittest.TestCase):
     def test_lua(self):
         runtime=LuaRuntime()
         runtime.execute("""
-        function CreateFrame() return {RegisterEvent=function() end,SetScript=function(_,_,f) event=f end} end
+        local function noop() end
+        function CreateFrame()
+            local frame=setmetatable({}, {__index=function() return noop end})
+            function frame:CreateTexture() return self end
+            function frame:CreateFontString() return self end
+            function frame:SetScript(name,f) if name=="OnEvent" then event=f end end
+            return frame
+        end
+        addon={bundles={},startLedger=noop,observe=noop,record=noop}
+        date=os.date
+        StaticPopup_Hide=noop
+        C_Map={GetBestMapForUnit=function() return 1453 end}
         function UnitName() return "Test" end
         function GetRealmName() return "Booty Bay" end
         function GetMoney() return 5 end
@@ -59,11 +70,12 @@ class Tests(unittest.TestCase):
         C_AuctionHouse={ReplicateItems=function() end,GetNumReplicateItems=function() return 801 end,
             GetReplicateItemInfo=function() return "Fish",0,40,0,0,0,0,0,0,40000,0,0,0,0,0,0,6359 end}
         """)
-        runtime.execute(Path('GoblinGPT/GoblinGPT.lua').read_text(encoding='utf8'))
+        runtime.execute(Path('GoblinGPT/GoblinGPT.lua').read_text(encoding='utf8'), 'GoblinGPT', runtime.globals().addon)
         runtime.execute("""
         event(nil,'PLAYER_LOGIN')
         event(nil,'TRADE_SKILL_SHOW')
         event(nil,'AUCTION_HOUSE_SHOW')
+        assert(not addon.scanning())
         SlashCmdList.GOBLINGPT('scan')
         event(nil,'REPLICATE_ITEM_LIST_UPDATE')
         assert(count==801 and GoblinLedger.market[801]=='A|6359|40|40000')

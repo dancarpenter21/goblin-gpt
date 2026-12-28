@@ -21,7 +21,7 @@ Today the player gathers materials during a session, then asks GoblinGPT how to 
 
 - Apply a strict rolling 60-day window to all analytics and economic records, including scans, summaries, patch history, transactions, crafting, and gathering. Expire records by event time and exclude expired data from calculations and reimports.
 - Apply the same 60-day cutoff to chat messages and recommendations. Rebuild summaries from retained messages so recall cannot recover expired content. Keep recent messages in ongoing conversations.
-- Start scanning automatically when the Auction House opens and repeat as often as the client and server allow while it stays open. Save each completed scan to track price trends and spot opportunities to stock up.
+- Prompt on Auction House open only when the 15-minute account cooldown has expired. Require an explicit request for every full scan. Save each completed scan to track price trends and spot opportunities to stock up.
 - Restrict GoblinGPT’s `web_search` tool to WoW Forever sources. If those sources do not cover a question, say what remains unverified. Do not fill gaps with information from other versions or servers.
 - Keep a full economic ledger wherever the game exposes the activity. Record AH purchases, listings, sales, expirations, cancellations, deposits, and fees to measure actual returns.
 - Record vendor transactions, player trades, and mail transfers wherever observable.
@@ -78,7 +78,7 @@ Extend [Store.Import](./Desktop/Store.cs#L57) to validate the whole export and c
 
 ### 2. Automate collection and verify the ledger
 
-Use one scan at a time. Respect observed cooldowns, yield to player and crate searches, back off after failures, and cancel on close. Suppress the [completion popup and sound](./GoblinGPT/GoblinGPT.lua#L156) for automatic scans. Distinguish incomplete scans from verified empty markets.
+Use one scan at a time. Respect the cooldown, yield to player and crate searches, and cancel on close. Never retry automatically. Distinguish incomplete scans from verified empty markets.
 
 Verify what client build 16001 exposes using controlled purchases, postings, cancellations, expirations, sold mail, vendor trades, gathering, and crafts. Record evidence and link related events. Count a sale and its proceeds once. Leave missing costs or uncertain sources unknown.
 

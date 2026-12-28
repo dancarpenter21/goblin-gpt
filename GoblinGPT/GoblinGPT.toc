@@ -4,6 +4,7 @@
 ## Notes: Snapshot bridge for your desktop auction advisor
 ## Version: 0.5.0
 ## OptionalDeps: Crationeer
+## SavedVariables: GoblinGPTNextScan
 ## SavedVariablesPerCharacter: GoblinLedger
 Bundles.lua
 Economy.lua
