@@ -58,14 +58,31 @@
      <Button Content=" +    New chat" Background="#263526" Foreground="#C5ECA0" HorizontalContentAlignment="Left" Click="NewChat"/>
     </StackPanel>
     <Button DockPanel.Dock="Bottom" Name="Profile" Click="ToggleTools" Foreground="#D9B675" Background="Transparent"/>
-    <ScrollViewer VerticalScrollBarVisibility="Auto" Margin="0,14,0,0">
-     <StackPanel>
-      <TextBlock Text="A C T I V E" Foreground="#D9B675" FontSize="11" Margin="9,6"/>
-      <StackPanel Name="Active"/>
-      <Expander Header="Settled" Name="SettledGroup" Foreground="#EEE9DC" Margin="3,10,0,0"><StackPanel Name="Settled"/></Expander>
-      <Expander Header="Archive" Name="ArchiveGroup" Foreground="#EEE9DC" Margin="3,10,0,0"><StackPanel Name="Archived"/></Expander>
-     </StackPanel>
-    </ScrollViewer>
+    <Grid Name="ThreadPane" Margin="0,14,0,0" ClipToBounds="True">
+     <DockPanel>
+      <ScrollViewer DockPanel.Dock="Bottom" VerticalScrollBarVisibility="Auto" MaxHeight="145">
+       <StackPanel>
+        <Expander Header="Settled" Name="SettledGroup" Foreground="#EEE9DC" Margin="3,10,0,0"><StackPanel Name="Settled"/></Expander>
+        <Expander Header="Archive" Name="ArchiveGroup" Foreground="#EEE9DC" Margin="3,10,0,0"><StackPanel Name="Archived"/></Expander>
+       </StackPanel>
+      </ScrollViewer>
+      <Expander Name="WorkingGroup" DockPanel.Dock="Bottom" Foreground="#8ACBFF"
+                Visibility="Collapsed" IsExpanded="True" Margin="3,8,0,0">
+       <Expander.Header>
+        <DockPanel Width="138">
+         <TextBlock Text="Working (1)"/>
+         <TextBlock Name="Elapsed" HorizontalAlignment="Right" FontSize="12" VerticalAlignment="Center"/>
+        </DockPanel>
+       </Expander.Header>
+       <StackPanel Name="Working"/>
+      </Expander>
+      <TextBlock DockPanel.Dock="Top" Text="A C T I V E" Foreground="#D9B675" FontSize="11" Margin="9,6"/>
+      <ScrollViewer Name="ReadyScroll" VerticalScrollBarVisibility="Auto">
+       <StackPanel Name="Active"/>
+      </ScrollViewer>
+     </DockPanel>
+     <Canvas Name="ThreadMotion" IsHitTestVisible="False"/>
+    </Grid>
    </DockPanel>
   </Border>
   <DockPanel Margin="14,12">

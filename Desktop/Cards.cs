@@ -1,6 +1,7 @@
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Shapes;
 namespace GoblinGPT;
 
@@ -8,7 +9,8 @@ public partial class MainWindow
 {
     Grid ThreadCard(Store.Chat chat, bool chosen)
     {
-        var grid = new Grid { Margin = new Thickness(0, 2, 0, 2) };
+        var grid = new Grid { Margin = new Thickness(0, 2, 0, 2), Tag = chat };
+        bool working = chat.Id == workingId;
         var folder = chat.Source == "demo" ? null : Directory.GetParent(chat.Source)?.Parent;
         var body = new StackPanel();
         var muted = Ink("#A1ABA5");
@@ -57,6 +59,30 @@ public partial class MainWindow
             if (chat.Source == source) SelectChat(chat.Id);
         };
         grid.Children.Add(open);
+        if (working)
+        {
+            var rotation = new RotateTransform();
+            var ring = new Ellipse
+            {
+                Width = 11, Height = 11, Stroke = Ink("#8ACBFF"), StrokeThickness = 1.5,
+                StrokeDashArray = new DoubleCollection { 15, 6 },
+                RenderTransformOrigin = new Point(.5,.5), RenderTransform = rotation,
+                Margin = new Thickness(0,0,4,0)
+            };
+            if (SystemParameters.ClientAreaAnimation)
+                rotation.BeginAnimation(RotateTransform.AngleProperty,
+                    new DoubleAnimation(0,360,TimeSpan.FromSeconds(1)) { RepeatBehavior = RepeatBehavior.Forever });
+            var status = new StackPanel
+            {
+                Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right,
+                VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0,7,8,0),
+                IsHitTestVisible = false
+            };
+            status.Children.Add(ring);
+            status.Children.Add(new TextBlock { Text = "Working", FontSize = 12, Foreground = ring.Stroke });
+            grid.Children.Add(status);
+            return grid;
+        }
         long age = Math.Max(0, Store.Now - chat.Last);
         string time = age < 60 ? "now" : age < 3600 ? $"{age / 60}m" : age < 86400 ? $"{age / 3600}h" : $"{age / 86400}d";
         var action = new Button

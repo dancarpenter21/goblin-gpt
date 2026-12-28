@@ -44,6 +44,7 @@ public partial class MainWindow : Window
         db = new(preview ?? Program.Home);
         if (preview != null) root = preview;
         InitializeComponent();
+        workTimer.Tick += (_, _) => UpdateElapsed();
         SizeChanged += (_,_) => {
             if ((ActualWidth < 660) != narrow) Side.Visibility = ActualWidth < 660 ? Visibility.Collapsed : Visibility.Visible;
             narrow = ActualWidth < 660;
@@ -83,6 +84,7 @@ public partial class MainWindow : Window
         {
             closed = true;
             timer.Stop();
+            workTimer.Stop();
             watcher?.Dispose();
             bot?.Dispose();
             db.Dispose();
@@ -218,7 +220,7 @@ public partial class MainWindow : Window
         if (bot != null) bot.ThreadId = null;
         UpdateStatus();
     }
-    async Task Run(string status, Func<Task> job)
+    async Task Run(string status, Func<Task> job, long? thread = null)
     {
         if (busy) return;
         busy = true;
@@ -226,7 +228,11 @@ public partial class MainWindow : Window
         var origin = selected;
         Note.Text = status;
         Reports.IsEnabled = Actions.IsEnabled = Selectors.IsEnabled = Send.IsEnabled = Auth.IsEnabled = false;
-        try { await job(); }
+        try
+        {
+            if (thread != null) SetWorking(thread);
+            await job();
+        }
         catch (Exception ex)
         {
             if (closed) return;
@@ -243,7 +249,7 @@ public partial class MainWindow : Window
             Reports.IsEnabled = Actions.IsEnabled = Selectors.IsEnabled = Send.IsEnabled = Auth.IsEnabled = true;
             Auth.Content = online ? "ChatGPT ✓" : bot == null ? "Reconnect" : "Sign in";
             More.IsEnabled = true;
-            if (!closed) Navigation();
+            SetWorking(null);
             Note.Text = online ? Disclaimer : "Open settings to sign in or reconnect to ChatGPT.";
         }
     }
@@ -290,6 +296,7 @@ public partial class MainWindow : Window
                 query += " " + filter;
             }
             var target = selected;
+            if (target != null) SetWorking(target);
             var report = await Task.Run(() => ledger.Plan(query, budget));
             if (closed || target != selected) return;
             int first = Chat.Children.Count;
@@ -306,13 +313,12 @@ public partial class MainWindow : Window
         if (busy || current?.Archived == true) return;
         long target = EnsureChat("Crafting plan: " + Items.Text);
         Tools.Visibility = Visibility.Collapsed;
-        Navigation();
         string item = items[Items.SelectedIndex];
         await Run("Comparing crafts with raw sales…", async () =>
         {
             var plan = await Task.Run(() => ledger.Plan(item));
             Append(target,"Crafting plan",plan);
-        });
+        }, target);
     }
     void OnKey(object sender, KeyEventArgs e)
     {
@@ -345,6 +351,6 @@ public partial class MainWindow : Window
             foreach(int item in advisor.Inspected.Take(4))
                 reply+=$"\n[[trend:{item}:{request.ScanTime}]]";
             Append(target,"GoblinGPT",reply);
-        });
+        }, target);
     }
 }

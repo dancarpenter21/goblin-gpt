@@ -1,6 +1,8 @@
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
+using System.Windows.Threading;
 
 namespace GoblinGPT;
 
@@ -44,8 +46,46 @@ public partial class MainWindow
             : "Time is money, friend! What would you like to trade?");
         Scroll.ScrollToEnd();
     }
-    void Navigation()
+    long? workingId;
+    readonly DispatcherTimer workTimer = new() { Interval = TimeSpan.FromSeconds(1) };
+    readonly System.Diagnostics.Stopwatch workTime = new();
+
+    void UpdateElapsed()
     {
+        var time = workTime.Elapsed;
+        Elapsed.Text = time.TotalMinutes < 1 ? $"{time.Seconds}s" : $"{(int)time.TotalMinutes}m {time.Seconds}s";
+    }
+
+    void SetWorking(long? id)
+    {
+        var moving = workingId ?? id;
+        workingId = id;
+        if (id != null)
+        {
+            workTime.Restart();
+            UpdateElapsed();
+            workTimer.Start();
+            WorkingGroup.IsExpanded = true;
+        }
+        else
+        {
+            workTimer.Stop();
+            workTime.Stop();
+        }
+        if (!closed) Navigation(moving);
+    }
+
+    void Navigation(long? moving = null)
+    {
+        var positions = new Dictionary<long,double>();
+        if (moving != null && ThreadPane.IsVisible && SystemParameters.ClientAreaAnimation)
+        {
+            ThreadPane.UpdateLayout();
+            foreach (var panel in new Panel[] { Active, Working, Settled, ThreadMotion })
+                foreach (Grid card in panel.Children)
+                    if (card.IsVisible) positions[((Store.Chat)card.Tag).Id] = card.TranslatePoint(new(),ThreadPane).Y;
+        }
+        ThreadMotion.Children.Clear();
         var chats = db.Chats(source,!playing);
         current = chats.Find(c => c.Id == selected);
         Heading.Text = current?.Title ?? "New chat";
@@ -56,15 +96,60 @@ public partial class MainWindow
         Settle.Visibility = current?.Settled == true ? Visibility.Collapsed : Visibility.Visible;
         Actions.IsEnabled = Reports.IsEnabled = !busy && !archived;
         Active.Children.Clear();
+        Working.Children.Clear();
         Settled.Children.Clear();
         Archived.Children.Clear();
         foreach (var chat in chats)
         {
             bool chosen = chat.Id == selected;
-            var panel = chat.Archived ? Archived : chat.Settled ? Settled : Active;
+            var panel = chat.Archived ? Archived : chat.Id == workingId ? Working : chat.Settled ? Settled : Active;
             panel.Children.Add(ThreadCard(chat,chosen));
             if (chosen && chat.Archived) ArchiveGroup.IsExpanded = true;
-            else if (chosen && chat.Settled) SettledGroup.IsExpanded = true;
+            else if (chosen && panel == Settled) SettledGroup.IsExpanded = true;
+        }
+        WorkingGroup.Visibility = Working.Children.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (moving != null && moving == selected && workingId == null && current?.Settled == false)
+            ReadyScroll.ScrollToTop();
+        if (moving is long id && ThreadPane.IsVisible && SystemParameters.ClientAreaAnimation)
+            AnimateThreads(id,positions);
+    }
+
+    void AnimateThreads(long moving, Dictionary<long,double> positions)
+    {
+        ThreadPane.UpdateLayout();
+        foreach (var panel in new[] { Active, Working, Settled })
+        foreach (Grid card in panel.Children)
+        {
+            if (!card.IsVisible) continue;
+            var chat = (Store.Chat)card.Tag;
+            var end = card.TranslatePoint(new(),ThreadPane);
+            if (!positions.TryGetValue(chat.Id,out double start))
+            {
+                if (chat.Id != moving || panel != Working) continue;
+                start = ReadyScroll.TranslatePoint(new(),ThreadPane).Y;
+            }
+            double offset = start - end.Y;
+            if (Math.Abs(offset) < 1) continue;
+            var slide = new DoubleAnimation(offset,0,TimeSpan.FromMilliseconds(300))
+            {
+                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseInOut },
+                FillBehavior = FillBehavior.Stop
+            };
+            var shift = new TranslateTransform();
+            if (chat.Id == moving)
+            {
+                // The two lists clip their children. Fly a copy above both during the move.
+                var copy = ThreadCard(chat,chat.Id == selected);
+                copy.Width = card.ActualWidth;
+                Canvas.SetLeft(copy,end.X);
+                Canvas.SetTop(copy,end.Y - copy.Margin.Top);
+                ThreadMotion.Children.Add(copy);
+                card.Opacity = 0;
+                slide.Completed += (_,_) => { card.Opacity = 1; ThreadMotion.Children.Remove(copy); };
+                copy.RenderTransform = shift;
+            }
+            else card.RenderTransform = shift;
+            shift.BeginAnimation(TranslateTransform.YProperty,slide);
         }
     }
     void ShowMenu(object sender,RoutedEventArgs e)
@@ -95,7 +180,7 @@ public partial class MainWindow
         if (closed) return;
         db.Save(id,speaker,text,preview);
         if (selected == id) Message(speaker,text,preview);
-        Navigation();
+        if (id != workingId) Navigation();
     }
     void Message(string speaker,string msg,byte[]? preview = null)
     {
@@ -159,5 +244,30 @@ public partial class MainWindow
         SelectChat(first);
         SettledGroup.IsExpanded = ArchiveGroup.IsExpanded = false;
         Side.Visibility = Visibility.Visible;
+    }
+
+    internal void CheckWorkingThreads()
+    {
+        UpdateLayout();
+        long id = selected!.Value;
+        bool moved = false, stayed = false;
+        Run("Checking thread", () =>
+        {
+            moved = WorkingGroup.IsVisible && Active.Children.Count == 0 &&
+                Working.Children.Count == 1 && Working.TranslatePoint(new(),ThreadPane).Y > ThreadPane.ActualHeight / 2 &&
+                (!SystemParameters.ClientAreaAnimation || ThreadMotion.Children.Count == 1);
+            SelectChat(null);
+            stayed = Working.Children.Count == 1 && ((Store.Chat)((Grid)Working.Children[0]).Tag).Id == id;
+            Append(id,"GoblinGPT","Done");
+            return Task.CompletedTask;
+        },id).GetAwaiter().GetResult();
+        if (!moved || !stayed || WorkingGroup.IsVisible || Active.Children.Count != 1 || selected != null)
+            throw new InvalidOperationException("Working thread routing failed");
+        SelectChat(id);
+        Run("Checking failure", () => Task.FromException(new Exception("Offline test")),id).GetAwaiter().GetResult();
+        if (WorkingGroup.IsVisible || Active.Children.Count != 1 || workTimer.IsEnabled ||
+            (SystemParameters.ClientAreaAnimation && ThreadMotion.Children.Count != 1))
+            throw new InvalidOperationException("Working thread did not return after failure");
+        Navigation();
     }
 }

@@ -54,6 +54,7 @@ static class Program
                     png.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(bitmap));
                     using var file = File.Create(args[1]);
                     png.Save(file);
+                    window.CheckWorkingThreads();
                     window.CheckImages();
                     window.CheckCharacterSelection();
                     return 0;
