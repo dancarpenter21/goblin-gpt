@@ -14,6 +14,7 @@ public partial class MainWindow : Window
         @"World of Warcraft\_forever_\WTF\Account");
     const string Disclaimer = "ChatGPT receives messages, attached images, thread context and requested game data.";
     readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(10) };
+    readonly DispatcherTimer scanClock = new() { Interval = TimeSpan.FromSeconds(1) };
     FileSystemWatcher? watcher;
     Ledger ledger = null!;
     Advisor? bot;
@@ -60,7 +61,7 @@ public partial class MainWindow : Window
         foreach (var selector in new[] { Characters, Fees, Units })
             selector.SelectionChanged += (_, _) => { if (!updating) {
                 if(selector==Units || selector==Fees)
-                    db.Preference(selector==Units?"unit":"fee",selector.SelectedIndex.ToString());
+                    db.Preference(selector==Units?"unit":FeeKey,selector.SelectedIndex.ToString());
                 if(selector==Characters) {
                     browsing="";
                     gameplay=Characters.SelectedIndex<=0?"":SelectedSource;
@@ -72,6 +73,8 @@ public partial class MainWindow : Window
         else { Auth.Content = "ChatGPT ✓"; Note.Text = Disclaimer; }
         timer.Tick += (_, _) => Refresh();
         timer.Start();
+        scanClock.Tick += (_, _) => UpdateScanAge();
+        scanClock.Start();
         if (Directory.Exists(root))
         {
             watcher = new(root, "GoblinGPT.lua") { IncludeSubdirectories = true };
@@ -84,6 +87,7 @@ public partial class MainWindow : Window
         {
             closed = true;
             timer.Stop();
+            scanClock.Stop();
             workTimer.Stop();
             watcher?.Dispose();
             bot?.Dispose();
@@ -119,10 +123,10 @@ public partial class MainWindow : Window
             string desired=browsing!=""?browsing:gameplay;
             sources = db.Sources();
             Characters.ItemsSource = sources.Select(s => s == "demo" ? "Demo · sample prices" :
-                $"{Directory.GetParent(s)!.Parent!.Name} · {Directory.GetParent(s)!.Parent!.Parent!.Name}").Prepend("Auto · last synced").ToList();
+                $"{Store.House(s)} · {Directory.GetParent(Store.FileSource(s))!.Parent!.Name} · {Directory.GetParent(Store.FileSource(s))!.Parent!.Parent!.Name}").Prepend("Auto · last synced").ToList();
             Characters.SelectedIndex = sources.IndexOf(desired) + 1;
             updating = false;
-            if (source != SelectedSource || changed.Contains(source) || expired) LoadSnapshot();
+            if (source != SelectedSource || changed.Contains(Store.FileSource(source)) || expired) LoadSnapshot();
             if(expired) SelectChat(db.Chats(source).Any(x=>x.Id==selected)?selected:null);
             if(playing!=wasPlaying) Navigation();
             foreach(var card in Chat.Children.OfType<Expander>()) UpdateCard(card);
@@ -130,19 +134,29 @@ public partial class MainWindow : Window
         if(minute!=Store.Now/60) { minute=Store.Now/60; Navigation(); }
         UpdateStatus();
     }
+    string FeeKey => Store.House(source)=="Unknown" ? "fee" : "fee-"+Store.House(source);
     string SelectedSource => sources[Math.Max(0, Characters.SelectedIndex - 1)];
-    string CharacterLabel => source == "demo" ? "Demo · sample prices" : ledger.Character;
+    void UpdateScanAge() => ScanAge.Text = source == "demo" ? "Demo · No saved AH scan" :
+        Store.House(source) + " · " + Ledger.ScanAge(ledger.ScanTime, Store.Now);
+    string CharacterLabel => source == "demo" ? "Demo · sample prices" : ledger.Character + " · " + Store.House(source);
     void UpdateStatus() => Status.Text = (source == "demo" ? "" :
         (Characters.SelectedIndex == 0 ? "Last synced · " : "Selected · ") + CharacterLabel + "\n") +
-        ledger.Status + (adjusted ? "   •   Adjusted" : "");
+        ledger.SnapshotDetails + (adjusted ? "   •   Adjusted" : "");
     void LoadSnapshot()
     {
         bool switched = source != SelectedSource;
         source = SelectedSource;
+        if (switched)
+        {
+            updating=true;
+            var saved=db.Preference(FeeKey);
+            Fees.SelectedIndex=saved=="1" || (saved=="" && Store.House(source)=="Neutral") ? 1 : 0;
+            updating=false;
+        }
         bool unit = Units.SelectedIndex == 1;
         string owner=source;
         Ledger snapshot=null!;
-        ledger = snapshot = new Ledger(db.Snapshot(source), unit, Fees.SelectedIndex == 0 ? 5 : 15)
+        ledger = snapshot = new Ledger(db.Snapshot(source), unit, Fees.SelectedIndex == 0 ? 5 : 15, db.Entries(owner))
         {
             PriceHistory = id => Dispatcher.Invoke(() => db.PriceHistory(owner, id, unit)),
             Analyze = (action,term,offset,patch) => {
@@ -151,15 +165,21 @@ public partial class MainWindow : Window
             }
         };
         adjusted = false;
+        UpdateScanAge();
         UpdateStatus();
         if (bot != null) bot.ThreadId = null;
-        var ids = ledger.Bags.Keys.OrderBy(ledger.Label).ToList();
-        items = [.. ids.Select(i => i.ToString()), "all"];
-        Items.ItemsSource = ids.Select(ledger.Label).Append("All bags").ToList();
-        Items.SelectedIndex = 0;
+        RefreshMaterials(null);
 
         Profile.Content = new TextBlock { Text = CharacterLabel, TextTrimming = TextTrimming.CharacterEllipsis };
         if (switched) SelectChat(db.Chats(source).FirstOrDefault(c => !c.Archived && !c.Settled)?.Id);
+    }
+    void ChangeBankScope(object sender, RoutedEventArgs e) => RefreshMaterials(items.ElementAtOrDefault(Items.SelectedIndex));
+    void RefreshMaterials(string? previous)
+    {
+        var ids = ledger.Materials(IncludeBank.IsChecked == true).OrderBy(ledger.Label).ToList();
+        items = [.. ids.Select(i => i.ToString()), "all"];
+        Items.ItemsSource = ids.Select(ledger.Label).Append("All materials").ToList();
+        Items.SelectedIndex = previous == null ? 0 : items.Contains(previous) ? items.IndexOf(previous) : items.Count-1;
     }
     internal void CheckCharacterSelection()
     {
@@ -199,6 +219,28 @@ public partial class MainWindow : Window
         chart.IsExpanded=true;
         UpdateLayout();
         if (!CharacterLabel.StartsWith("Alice ")) throw new Exception("Returning to Auto failed");
+
+        var both = Path.Combine(root,"account","realm","Alice","SavedVariables","GoblinGPT.lua");
+        File.WriteAllText(both,$$"""
+            GoblinLedger = {"H|1|Alice|realm|{{Store.Now}}|100",
+            "J|1|{{Store.Now-3661}}|1|42,1,200,1|Faction",
+            "M|{{Store.Now}}|1|2|Neutral","A|42|1|500"}
+            """);
+        File.SetLastWriteTimeUtc(both,stamp.AddSeconds(2));
+        Refresh();
+        if (source!=both+"|Neutral" || Fees.SelectedIndex!=1) throw new Exception("Neutral auto selection");
+        if (!ScanAge.IsVisible || !ScanAge.Text.StartsWith("Neutral · AH scan:") || ScanAge.Text.Contains("stale"))
+            throw new Exception("Current neutral scan age");
+        Fees.SelectedIndex=0;
+        Characters.SelectedIndex=sources.IndexOf(both+"|Faction")+1;
+        if (!ScanAge.Text.StartsWith("Faction · AH scan: 1h") || !ScanAge.Text.Contains("stale"))
+            throw new Exception("Selected faction scan age");
+        if (Fees.SelectedIndex!=0 || !ledger.Plan("prices 42").Contains("0g 2s 0c each"))
+            throw new Exception("Faction switch");
+        Fees.SelectedIndex=1;
+        Characters.SelectedIndex=sources.IndexOf(both+"|Neutral")+1;
+        if (Fees.SelectedIndex!=0 || !ledger.Plan("prices 42").Contains("0g 5s 0c each"))
+            throw new Exception("Independent sale cuts");
     }
     void TogglePin(object sender, RoutedEventArgs e)
     {
@@ -211,8 +253,8 @@ public partial class MainWindow : Window
         bool gold = items[Items.SelectedIndex] == "all";
         int id = gold ? 0 : int.Parse(items[Items.SelectedIndex]);
         busy = true;
-        var value = Interaction.InputBox(gold ? "Available copper" : ledger.Label(id), "Working inventory",
-            (gold ? ledger.Gold : ledger.Bags[id]).ToString());
+        var value = Interaction.InputBox(gold ? "Available copper" : $"Carried quantity of {ledger.Label(id)} (bank unchanged)", "Working inventory",
+            (gold ? ledger.Gold : ledger.Bags.GetValueOrDefault(id)).ToString());
         busy = false;
         if (!long.TryParse(value, out var n) || n < 0 || n > (gold ? 100000000000L : 1000000)) return;
         if (gold) ledger.Gold = n; else ledger.Bags[id] = n;
@@ -284,10 +326,11 @@ public partial class MainWindow : Window
                     return;
                 }
                 budget = (long)(gold * 10000m);
-                var choice = MessageBox.Show(this, "Include your bag materials? Choose No to buy all ingredients at auction.",
+                bool bank = IncludeBank.IsChecked == true;
+                var choice = MessageBox.Show(this, $"Include materials from {(bank ? "bags and bank" : "bags")}? Choose No to buy all ingredients at auction.",
                     "Investment plan", MessageBoxButton.YesNoCancel);
                 if (choice == MessageBoxResult.Cancel) return;
-                query = choice == MessageBoxResult.Yes ? "combined" : "market";
+                query = choice == MessageBoxResult.Yes ? (bank ? "combined" : "carried combined") : "market";
             }
             else if (query is "recipes" or "prices")
             {
@@ -314,6 +357,7 @@ public partial class MainWindow : Window
         long target = EnsureChat("Crafting plan: " + Items.Text);
         Tools.Visibility = Visibility.Collapsed;
         string item = items[Items.SelectedIndex];
+        if (IncludeBank.IsChecked != true) item = "carried " + item;
         await Run("Comparing crafts with raw sales…", async () =>
         {
             var plan = await Task.Run(() => ledger.Plan(item));
@@ -337,7 +381,7 @@ public partial class MainWindow : Window
         await Run("Consulting your goblin…", async () =>
         {
             var memory = db.Recall(target);
-            var context = (source == "demo" ? "Fictional demo. " : "") + (adjusted ? "Working estimates. " : "");
+            var context = $"Selected AH {Store.House(source)}. Deposit quotes are for one item only. " + (source == "demo" ? "Fictional demo. " : "") + (adjusted ? "Working estimates. " : "");
             var advisor = bot!;
             var request=ledger;
             byte[]? png = null, preview = null;

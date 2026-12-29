@@ -27,7 +27,15 @@ sealed partial class Store : IDisposable
     }
     public List<string> Sources()
     {
-        using var cmd = Command("SELECT source FROM snapshots GROUP BY source ORDER BY max(stamp) DESC");
+        using var cmd = Command("""
+            WITH markets AS (
+                SELECT source,max(at) AS latest,max(seq) AS seq FROM scans GROUP BY source
+                UNION ALL SELECT source,0,0 FROM chats GROUP BY source
+            )
+            SELECT coalesce(m.source,s.source) AS market FROM snapshots s
+            LEFT JOIN markets m ON m.source IN (s.source,s.source||'|Neutral',s.source||'|Faction')
+            GROUP BY market ORDER BY max(s.stamp) DESC,max(m.latest) DESC,max(m.seq) DESC
+            """);
         using var reader = cmd.ExecuteReader();
         List<string> list = [];
         while (reader.Read()) list.Add(reader.GetString(0));
@@ -37,8 +45,30 @@ sealed partial class Store : IDisposable
     public string Snapshot(string source)
     {
         if (source == "demo") return Ledger.Demo;
-        using var cmd = Command("SELECT data FROM snapshots WHERE source=$0 ORDER BY stamp DESC LIMIT 1", source);
-        return (string)cmd.ExecuteScalar()!;
+        using var cmd = Command("SELECT data FROM snapshots WHERE source=$0 ORDER BY stamp DESC LIMIT 1", FileSource(source));
+        string data = (string)cmd.ExecuteScalar()!;
+        string house = House(source);
+        data = Regex.Replace(data, @"""D\|(\w+)\|[^""]*""", m => m.Groups[1].Value == house ? m.Value : "");
+        var stamp = Regex.Match(data, @"""M\|\d+\|\d+(?:\|\d+)?(?:\|(\w+))?""");
+        if (stamp.Success && MarketSource(FileSource(source),stamp.Groups[1].Value)==source) return data;
+
+        // Keep current inventory and professions, replacing only the auction rows.
+        var body = new System.Text.StringBuilder(Market.Replace(data,"").TrimEnd()[..^1]);
+        using var offers = Command("""
+            SELECT s.at,o.item,o.size,o.buy,o.n FROM offers o JOIN scans s ON s.id=o.scan
+            WHERE s.id=(SELECT id FROM scans WHERE source=$0 AND at>=$1 ORDER BY at DESC,seq DESC LIMIT 1)
+            """,source,Cutoff);
+        using var rows = offers.ExecuteReader();
+        long at=0;
+        int count=0;
+        while (rows.Read())
+        {
+            at=rows.GetInt64(0);
+            int n=rows.GetInt32(4);
+            body.Append($"\"A|{rows.GetInt32(1)}|{rows.GetInt32(2)}|{rows.GetInt64(3)}|{n}\",");
+            count+=n;
+        }
+        return body.Append($"\"M|{at}|{count}|0|{house}\"}}").ToString();
     }
     public bool Import(string path)
     {
@@ -57,7 +87,20 @@ sealed partial class Store : IDisposable
     {
         var rows = Series(source,item,unit).TakeLast(20).Reverse().Select(x =>
             $"{DateTimeOffset.FromUnixTimeSeconds(x.At).LocalDateTime:MMM dd HH:mm} · {Ledger.Money(x.Ask)} · {x.Quantity} available");
-        return "\n\nLowest observed asks per unit by scan\n" + string.Join("\n", rows);
+        string history = "\n\nLowest observed asks per unit by scan\n" + string.Join("\n", rows);
+        if (House(source)=="Unknown") return history;
+        string other = House(source)=="Neutral" ? "Faction" : "Neutral";
+        using var q=Command("""
+            SELECT s.at,min(CASE WHEN $2 THEN o.buy ELSE o.buy/o.size END),sum(o.size*o.n)
+            FROM scans s LEFT JOIN offers o ON o.scan=s.id AND o.item=$1
+            WHERE s.id=(SELECT id FROM scans WHERE source=$0 AND at>=$3 ORDER BY at DESC,seq DESC LIMIT 1)
+            GROUP BY s.id
+            """,FileSource(source)+"|"+other,item,unit,Cutoff);
+        using var r=q.ExecuteReader();
+        if (!r.Read()) return history + $"\n{other} AH has no scan.";
+        string ask = r.IsDBNull(1) ? "No buyout" : $"{Ledger.Money(r.GetInt64(1))} each, {r.GetInt64(2)} available";
+        return history + $"\n{other} AH comparison ({DateTimeOffset.FromUnixTimeSeconds(r.GetInt64(0)).LocalDateTime:g}) {ask}.";
+
     }
 
     public record Chat(long Id, string Title, bool Settled, bool Archived,string Source,long Last);

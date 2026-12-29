@@ -83,6 +83,11 @@ static class Program
             Console.WriteLine("PASS " + label);
         }
         var demo = new Ledger(Ledger.Demo);
+        Check(Ledger.ScanAge(0, 100) == "No AH scan" &&
+              Ledger.ScanAge(101, 100) == "AH scan: 0s ago" &&
+              Ledger.ScanAge(100, 3699) == "AH scan: 59m 59s ago" &&
+              Ledger.ScanAge(100, 3700) == "AH scan: 1h 0m 0s ago (stale)" &&
+              Ledger.ScanAge(100, 90162) == "AH scan: 1d 1h 1m 2s ago (stale)", "live AH scan age");
         var crates = new Ledger("""
             GoblinLedger = {
             "H|1|Demo|Booty Bay|1|50000","M|1|3","U|248683|1","B|2770|14","B|2771|20",
@@ -98,9 +103,51 @@ static class Program
             demo.Plan("crates Mountain Silversage").Contains("Mountain Silversage 0/20"), "Crationeer catalog");
         var empty = new Ledger(Ledger.Demo.Replace("B|6359|40", "L|500|Unpriced craft").Replace("A|6359|1|1000","A|6359|4|4000"));
         Check(empty.Plan("recipes").Contains("Unpriced craft") && empty.Plan("recipes firefin").Contains("Fire Oil"), "browse learned recipes without bags");
+        var equipped = new Ledger("""
+            GoblinLedger = {
+            "H|1|Test|Realm|123|0","G|Player|28|Rogue","G|Hands|42|Gloves Agility 3","G|Feet|43|","N|43|Boots",
+            "L|10|Gloves|Leatherworking|yellow","R|10|42|1|50|2","N|42|Gloves",
+            "L|11|Robe|Tailoring|gray","L|12|Helm|Blacksmithing|unknown"
+            }
+            """);
+        Check(equipped.Plan("gear").Contains("Gloves Agility 3") && equipped.Plan("gear").Contains("Boots") &&
+            !equipped.Plan("inventory").Contains("Gloves") && demo.Plan("gear").Contains("unavailable"), "equipped gear separate from bags");
+        Check(equipped.Plan("recipes leatherworking").Contains("Gloves") && equipped.Plan("recipes yellow").Contains("Gloves") &&
+            equipped.Plan("recipes tailoring").Contains("Robe") && !equipped.Plan("recipes tailoring").Contains("Helm") &&
+            equipped.Plan("recipes blacksmithing").Contains("Helm"), "recipe profession and difficulty filters");
         Check(empty.Plan("prices Firefin").Contains("stack of 4"), "auction lookup");
+        Check(demo.Plan("bank").Contains("not captured") &&
+            new Ledger(Ledger.Demo.Replace("B|6359|40","K|123")).Plan("bank").Contains("Bank empty"), "unknown versus empty bank");
+        string vendorData = """
+            GoblinLedger = {
+            "H|1|Test|Realm|123|90","M|123|5","N|1|Ore","V|1|51","V|2|0",
+            "A|1|2|100|2","A|1|2|102","A|2|1|1","A|3|1|1"
+            }
+            """;
+        var vendorLedger = new Ledger(vendorData,fee:15);
+        string deals = vendorLedger.Vendor("",0);
+        Check(deals.Contains("1 of 3") && deals.Contains("2 × stack of 2") && deals.Contains("gain 0g 0s 2c per stack") &&
+            deals.Contains("over cash") && !vendorLedger.Vendor("",1).Contains("per stack"), "vendor spread, coverage, copies and break-even exclusion");
+        Check(vendorLedger.Vendor("ore",0).Contains("NPC pays 0g 0s 51c") && vendorLedger.Vendor("2",0).Contains("No vendor") &&
+            vendorLedger.Vendor("3",0).Contains("unknown") && new Ledger(vendorData,true).Vendor("",0).Contains("No verified") &&
+            demo.Vendor("",0).Contains("updated addon"), "vendor lookup, zero, missing, unit prices and legacy scans");
         Check(empty.Plan("market", 4000).Contains("Craft 2 × Fire Oil") && !empty.Plan("market", 3999).Contains("Buy "), "purchased materials and stack budget");
         Check(!demo.Plan("market", 0).Contains("Craft ") && demo.Plan("combined", 0).Contains("Craft "), "inventory mode isolation");
+        var stored = new Ledger(Ledger.Demo.Replace("B|6359|40", """B|6359|2","K|123","K|6359|4|80","K|3821|2|5"""));
+        string mixed = stored.Plan("all",0);
+        Check(mixed.Contains("Use 2 × Firefin Snapper from bags") && mixed.Contains("Withdraw 4 × Firefin Snapper") &&
+            mixed.Contains("Withdraw 2 × Goldthorn") && mixed.Contains("Craft 3 × Fire Oil") &&
+            mixed.Contains("Craft 2 × Oil of Immolation") && !mixed.Contains("Buy "), "bags first, unbound bank only and chained crafts");
+        Check(stored.Plan("combined",0).Contains("Withdraw 4 × Firefin Snapper") &&
+            stored.Plan("6359",0).Contains("6 × Firefin Snapper raw") && stored.Materials(true).Contains(3821) &&
+            !stored.Materials(false).Contains(3821) && stored.Plan("3821").Contains("2 × Goldthorn raw"), "bank in Invest and material picker");
+        string immediate = stored.Plan("now all");
+        Check(immediate.Contains("Craft 1 × Fire Oil") && !immediate.Contains("Buy ") && !immediate.Contains("Withdraw") &&
+            !stored.Plan("carried combined",0).Contains("Withdraw") && !stored.Plan("market",0).Contains("Craft ") &&
+            stored.Plan("carried 3821").Contains("No unbound"), "carried-only and auction-only scopes");
+        var onlyBank = new Ledger(Ledger.Demo.Replace("B|6359|40", """K|123","K|6359|40|0"""));
+        Check(onlyBank.Plan().Contains("+4g 2s 50c") && onlyBank.Plan("Firefin Snapper").Contains("Withdraw 40") &&
+            !onlyBank.Plan("now").Contains("Craft ") && demo.Plan().Contains("Bank not captured"), "bank-only and legacy snapshots");
         string plan = demo.Plan("Firefin Snappers");
         Console.WriteLine(plan);
         Check(plan.Contains("+4g 2s 50c") && plan.Contains("Sell 15 × Fire Oil") && plan.Contains("Craft 5 × Oil of Immolation"), "multi-step plan");
@@ -178,6 +225,59 @@ static class Program
             db.Save(chat, "You", "Hello");
             Check(db.History(chat).Single() == ("You", "Hello"), "chat history");
             AnalyticsTests(db,path);
+            string both=path+".houses";
+            long now=Store.Now;
+            File.WriteAllText(both,$$"""
+                GoblinLedger = {
+                "H|1|Trader|Test|{{now}}|7000","B|42|8",
+                "J|1|{{now-10}}|2|42,5,1000,2|Faction",
+                "J|2|{{now}}|1|42,5,2000,1|Neutral",
+                "M|{{now}}|1|2|Neutral","A|42|5|2000",
+                "D|Faction|42|11|22|44","D|Neutral|42|55|110|220"}
+                """);
+            db.Import(both);
+            string faction=both+"|Faction", neutral=both+"|Neutral";
+            Check(db.PriceHistory(faction,42,false).Contains("0g 4s 0c each") &&
+                db.PriceHistory(neutral,42,false).Contains("0g 2s 0c each"),"latest opposite-house comparison");
+            var f=new Ledger(db.Snapshot(faction));
+            var n=new Ledger(db.Snapshot(neutral));
+            Check(db.Sources().Contains(faction) && db.Sources().Contains(neutral) &&
+                db.Series(faction,42,false).Single().Ask==200 && db.Series(neutral,42,false).Single().Ask==400 &&
+                !db.Gaps(faction) && db.Series(both,42,false).Count==0,"house isolation");
+            Check(f.Bags[42]==8 && n.Bags[42]==8 && f.Plan("prices 42").Contains("2 × stack of 5") &&
+                f.Plan("prices 42").Contains("11c") && n.Plan("prices 42").Contains("55c") &&
+                !n.Plan("prices 42").Contains("11c"),"separate deposits and depth with shared bags");
+            var outcomes = new List<Store.Entry> {
+                new(now,"sale",42,2,300,""),new(now,"sale",42,1,150,""),new(now,"sale",42,1,150,""),
+                new(now,"expired",42,1,0,""),new(now,"expired",42,1,0,""),
+                new(now,"cancelled",42,9,0,""),new(now-61*86400,"expired",42,200,0,"")
+            };
+            var trader=new Ledger(db.Snapshot(faction),entries:outcomes);
+            var observed=trader.Plan("sellthrough");
+            Check(observed.Contains("4 sold, 2 expired") && observed.Contains("9 cancelled") &&
+                trader.LostDeposit(42)==6 && f.LostDeposit(42)==null,"sell-through excludes cancelled and expired history, rounds losses up");
+            var history = new List<Store.Point> { new(now-90000,400,10),new(now-10,400,10) };
+            Check(trader.Value(42,history,[]).Gain==f.Value(42,history,[]).Gain-60,
+                "expected relisting loss reduces gain across ten units");
+            var failed=new Ledger(db.Snapshot(faction),entries:Enumerable.Repeat(new Store.Entry(now,"expired",42,1,0,""),5));
+            Check(failed.Value(42,history,[]).Quantity==0 && failed.LostDeposit(42)==null,"all-expired sample blocks flips");
+            var limited = new Ledger("""
+                GoblinLedger = {"H|1|Test|Realm|1|1000","M|1|11","B|1|10","A|1|1|100|10","A|2|1|500",
+                "R|1|2|1|1|1","D|Faction|2|250|500|1000"}
+                """);
+            Check(limited.Plan().Contains("Sell 4 × Item #2") && limited.Plan("market").Contains("Sell 2 × Item #2"),
+                "craft solver reserves deposit cash alongside purchases");
+            string trip=f.Analytics(db,faction,false,"arbitrage","42",0);
+            Check(trip.Contains("gain 0g 7s 0c") && trip.Contains("12s 75c") &&
+                n.Analytics(db,neutral,false,"arbitrage","",0).Contains("0 positive spreads"),
+                "optional trip uses destination cut and deposit, one affordable stack");
+            var sparse = new Ledger(db.Snapshot(faction),entries:outcomes.Take(4)) { Gold=1054 };
+            Check(sparse.LostDeposit(42)==null && sparse.Value(42,history,[]).Quantity==0,
+                "sparse outcomes stay unknown and a whole stack must fit with deposits");
+            var stale = new Ledger(db.Snapshot(faction).Replace($"M|{now-10}|",$"M|{now-4000}|"));
+            Check(stale.Analytics(db,faction,false,"arbitrage","",0).Contains("under an hour"),
+                "stale scan prevents a cross-house recommendation");
+            Check(!f.Analytics(db,faction,false,"valuation","",0).Contains("Optional trip"),"ordinary flips stay local");
             if(tools)
             {
                 using var a=new Advisor(temp.FullName);
@@ -255,9 +355,22 @@ static class Program
         {
             using var db=new Store(temp.FullName);
             db.Import(file);
-            var l=new Ledger(db.Snapshot(file));
-            if(db.Series(file,42,false).Count!=2 || db.Entries(file).Count!=7 ||
-                !l.Analytics(db,file,false,"events","recipe",0).Contains("Standard inputs"))
+            var faction=file+"|Faction";
+            var l=new Ledger(db.Snapshot(faction));
+            string gear=l.Plan("gear");
+            if (!gear.Contains("Level 28 Rogue") || !gear.Contains("Gear captured") ||
+                !gear.Contains("Hands · #42 Gloves Agility 3") || l.Plan("inventory").Contains("Gloves Agility"))
+                throw new Exception("Equipped gear import");
+            Console.WriteLine("PASS Lua equipped gear through SQLite to market tool");
+            if (!l.Plan("bank ore").Contains("8 unbound, 4 bound") || !l.Plan("bank 42").Contains("8 unbound") ||
+                !l.Plan("bank cloth").Contains("No matching") || l.Bags.ContainsKey(42))
+                throw new Exception("Bank import or isolation");
+            Console.WriteLine("PASS Lua character bank through SQLite to market tool");
+            if (!l.Vendor("42",0).Contains("gain 0g 2s 50c per stack"))
+                throw new Exception("Vendor price import");
+            Console.WriteLine("PASS Lua vendor prices through SQLite to vendor tool");
+            if(db.Series(faction,42,false).Count!=2 || db.Entries(file).Count!=7 ||
+                !l.Analytics(db,faction,false,"events","recipe",0).Contains("Standard inputs"))
                 throw new Exception("Lua journal import");
             Console.WriteLine("PASS Lua to SQLite with two scans, seven records and recipe costs");
         }

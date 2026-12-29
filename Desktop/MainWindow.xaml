@@ -97,6 +97,9 @@
     <Button DockPanel.Dock="Right" Content="&#x2699;" Click="ToggleTools" ToolTip="Character, tools and sign-in" Background="Transparent"/>
     <TextBlock Name="Heading" FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="7,0"/>
    </DockPanel>
+   <TextBlock Name="ScanAge" DockPanel.Dock="Top" Margin="1,0,0,9" Foreground="#D9B675"
+              FontSize="13" FontWeight="SemiBold" TextWrapping="Wrap"
+              ToolTip="Latest saved scan for this character and auction house. Type /reload in WoW after scanning to sync."/>
    <StackPanel Name="Tools" Visibility="Collapsed" DockPanel.Dock="Top">
     <DockPanel Margin="0,0,0,8">
      <Button x:Name="Pin" DockPanel.Dock="Right" Content="Pin" Click="TogglePin"/>
@@ -109,9 +112,10 @@
    <ComboBox Name="Characters"/>
   </DockPanel>
   <TextBlock Name="Status" DockPanel.Dock="Top" Margin="1,9,0,11" TextWrapping="Wrap" FontSize="12" Foreground="#B4D3C8"/>
+  <CheckBox Name="IncludeBank" IsChecked="True" Content="Include bank in Plan and Invest" Foreground="#B4D3C8" Click="ChangeBankScope"/>
   <DockPanel Name="Actions" DockPanel.Dock="Bottom" Margin="0,12,0,0">
    <Button Content="Reset" DockPanel.Dock="Right" Margin="6,0,0,0" Click="Reset"/>
-   <Button Content="Adjust" DockPanel.Dock="Right" Margin="6,0,0,0" Click="Adjust" ToolTip="Change item quantity or select All bags for a budget"/>
+   <Button Content="Adjust" DockPanel.Dock="Right" Margin="6,0,0,0" Click="Adjust" ToolTip="Change carried quantity or select All materials for a budget"/>
    <Button Content="Plan" DockPanel.Dock="Right" Margin="6,0,0,0" Click="Plan" Foreground="#A7E2BE"/>
    <ComboBox Name="Items"/>
   </DockPanel>
@@ -120,6 +124,7 @@
    <Button Content="Crates" Tag="crates" Click="Report" Margin="2,0,4,0"/>
    <Button Content="Recipes" Tag="recipes" Click="Report" Margin="2,0,4,0"/>
    <Button Content="Prices" Tag="prices" Click="Report" Margin="2,0,4,0"/>
+   <Button Content="Sell-through" Tag="sellthrough" Click="Report" Padding="3,8" Margin="2,0,4,0" ToolTip="Observed sales, expiries and potential deposit losses"/>
    <Button Content="Invest" Tag="invest" Click="Report" Margin="2,0,0,0" Foreground="#FFCF7B"/>
   </UniformGrid>
 

@@ -50,9 +50,22 @@ For affected items and ingredients, show prices before and after the change sepa
 
 The [desktop price history](./Desktop/Store.cs#L57) uses the last ten exports per source. Bag updates can crowd out older scans. It shows the lowest asking price, even when only a few units are available at that price.
 
-The [addon](./GoblinGPT/GoblinGPT.lua#L133) records stack sizes and buyouts, so we can estimate what a whole batch would cost. It does not record confirmed purchases or sales. A listing can disappear because it sold, expired, or was canceled. We still need to verify which receipts WoW Forever exposes.
+The [addon](./GoblinGPT/GoblinGPT.lua#L133) records stack sizes and buyouts, so we can estimate what a whole batch would cost. A listing can disappear because it sold, expired, or was canceled.
 
-The [crate lookup](./GoblinGPT/Crates.lua#L83) waits during a full scan. Verify the full scan cooldown on WoW Forever and check that repeated scans leave time for player searches. The [advisor](./Desktop/Advisor.cs#L39) currently restricts chat to market and recall tools and explicitly disables web search.
+The [crate lookup](./GoblinGPT/Crates.lua#L83) waits during a full scan. Verify the full scan cooldown on WoW Forever and check that repeated scans leave time for player searches.
+
+## Open task — Check personal auction results during AH scans
+
+The harness should answer “What sold, what came back, and how much did I earn?” for the selected character. The [addon](./GoblinGPT/Economy.lua) already reads observed auction mail, and the [advisor](./Desktop/Advisor.cs) exposes individual ledger entries through `events` and aggregate counts through `sellthrough`. Coverage on WoW Forever still needs verification.
+
+Prefer the AH as the primary source if WoW Forever exposes completed auctions. The [market scan](./GoblinGPT/GoblinGPT.lua#L306) reads listings. A listing disappearing between scans cannot establish what happened to it.
+
+- [ ] Test a known sale, expiry and cancellation. Check which explicit results the AH exposes before opening mail, after collecting it and on a later scan. Record how long results remain visible and whether stable auction IDs, quantities, fees and proceeds are available.
+- [ ] During each user-requested scan, read available personal results alongside market listings. Preserve the existing scan cooldown and save valid market data even if personal results are unavailable.
+- [ ] Use mail to fill gaps or verify AH results. Reconcile overlapping evidence without counting proceeds twice or merging distinct identical sales.
+- [ ] Verify that the harness reports item, quantity, outcome and net proceeds where known, identifies the evidence, and marks missing or ambiguous results unknown. Keep mail without a house identifier character-wide.
+
+**Pass when** after a scan and sync, the harness reports every outcome confirmed by the AH without requiring a mailbox visit. Repeating the scan, collecting mail and reimporting the data leave each confirmed result counted once. A listing that disappears without confirmation stays unresolved.
 
 ## Storage and recovery
 

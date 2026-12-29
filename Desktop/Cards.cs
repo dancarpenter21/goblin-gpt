@@ -11,12 +11,12 @@ public partial class MainWindow
     {
         var grid = new Grid { Margin = new Thickness(0, 2, 0, 2), Tag = chat };
         bool working = chat.Id == workingId;
-        var folder = chat.Source == "demo" ? null : Directory.GetParent(chat.Source)?.Parent;
+        var folder = chat.Source == "demo" ? null : Directory.GetParent(Store.FileSource(chat.Source))?.Parent;
         var body = new StackPanel();
         var muted = Ink("#A1ABA5");
         body.Children.Add(new TextBlock
         {
-            Text = folder?.Name ?? "Demo",
+            Text = folder == null ? "Demo" : folder.Name + " · " + Store.House(chat.Source),
             Margin = new Thickness(0, 0, 65, 4),
             Foreground = muted,
             FontSize = 12,
@@ -189,7 +189,7 @@ public partial class MainWindow
         compare.Click += (_, _) =>
         {
             Draw();
-            detail.Text += "\n" + ledger.Value(item, db.Series(source, item, Units.SelectedIndex == 1), db.Entries(source).Where(e => e.Item == item)).Text;
+            detail.Text += "\n" + ledger.Value(item, db.Series(source, item, Units.SelectedIndex == 1), Store.House(source)=="Unknown" ? db.Entries(source).Where(e => e.Item == item) : []).Text;
         };
         controls.Children.Add(compare);
         panel.Children.Add(controls);

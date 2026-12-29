@@ -5,7 +5,7 @@ sealed partial class Store
     internal record Entry(long At, string Kind, int Item, long Qty, long Copper, string Detail);
     internal List<Entry> Entries(string source)
     {
-        using var q = Command("SELECT at,kind,item,qty,copper,detail FROM events WHERE source=$0 AND at>=$1 ORDER BY at DESC,seq DESC", source, Cutoff);
+        using var q = Command("SELECT at,kind,item,qty,copper,detail FROM events WHERE source=$0 AND at>=$1 ORDER BY at DESC,seq DESC", FileSource(source), Cutoff);
         using var r = q.ExecuteReader();
         List<Entry> rows = [];
         while (r.Read()) rows.Add(new(r.GetInt64(0), r.GetString(1), r.GetInt32(2), r.GetInt64(3), r.GetInt64(4), r.GetString(5)));
@@ -15,8 +15,8 @@ sealed partial class Store
     {
         using var q = Command("""
             SELECT coalesce(max(seq)-min(seq)+1>count(distinct seq),0) FROM scans
-            WHERE source=$0 AND seq>0 AND at>=$1
-            """, source, Cutoff);
+            WHERE source IN ($0,$0||'|Faction',$0||'|Neutral') AND seq>0 AND at>=$1
+            """, FileSource(source), Cutoff);
         return (long)q.ExecuteScalar()! != 0;
     }
     internal Dictionary<int, List<Point>> Prices(string source, bool unit, long since)
@@ -71,10 +71,18 @@ sealed partial class Ledger
         int shortWeight = glut || falling || volatilePrice ? 6 : 3;
         long fair = days < 2 || observedSpan < 86400 || day == 0 ? 0 : (day * shortWeight + week * 2 + month) / (shortWeight + 3);
         if (personal > 0 && fair > 0) fair = (fair * 2 + personal * 100 / (100 - fee)) / 3;
-        long ceiling = Math.Max(0, fair * (100 - fee) / 100 - 1);
+        var sample=Results(id);
+        long ceiling = sample.NoSales ? 0 : Math.Max(0, Proceeds(id,fair) - 1);
         long qty = 0, cost = 0;
-        foreach (var (s, n) in depth ?? stacks.Where(x => x.Key.Item == id))
-            if (s.Cost <= ceiling * s.Size) { qty += (long)s.Size * n; cost += s.Cost * n; }
+        bool quoted = shortDeposits.TryGetValue(id,out var upfront);
+        var offers = depth ?? stacks.Where(x => x.Key.Item == id);
+        foreach (var (s, n) in offers.Where(x => x.Key.Cost <= ceiling*x.Key.Size)
+                     .OrderBy(x => (decimal)x.Key.Cost/x.Key.Size).ThenBy(x => x.Key.Size))
+        {
+            long count = Math.Min(n,(Gold-cost-upfront*qty)/(s.Cost+upfront*s.Size));
+            qty += s.Size*count;
+            cost += s.Cost*count;
+        }
         long gain = qty * (ceiling + 1) - cost;
         int rebounds = 0, dips = 0;
         long? low = null;
@@ -85,14 +93,19 @@ sealed partial class Ledger
             if (low.HasValue && p.Ask >= fair) { rebounds++; low = null; }
             if (low == null && p.Ask < fair * .85m) { low = p.At; dips++; }
         }
-        bool quick = available > 0 && fair > 0 && Now - scan < 3600 && days >= 3 && !falling && !glut && (rebounds >= 2 || receipts.Any(x => x.At >= Now - 3 * 86400 && x.At<=Now));
+        bool quick = !sample.NoSales && (sample.Records<5 || sample.Sold>sample.Expired) && available > 0 && fair > 0 && Now - scan < 3600 && days >= 3 && !falling && !glut && (rebounds >= 2 || receipts.Any(x => x.At >= Now - 3 * 86400 && x.At<=Now));
         int risk = Now - scan >= 3600 || days < 3 || glut || falling || volatilePrice || sold == 0 ? 2 : quick && receipts.Length >= 3 ? 0 : 1;
         string confidence = days < 3 ? "low" : days >= 7 && receipts.Length >= 3 ? "higher" : "limited";
         string text = $"{Label(id)} #{id} · {Age} · ask {Price(price.GetValueOrDefault(id))} · fair {Price(fair)} · {confidence} confidence\n" +
             $"Median asks 24h {Price(day)}, 7d {Price(week)}, 30d {Price(month)}, retained {Price(typical)}. {points.Length} hourly samples over {days} days. Median absolute deviation {Money(mad)}.\n" +
-            $"Supply {available} vs typical {supply}. {drops} observed decreases (not sales). {sold} sold by you at {Price(personal)} net/unit. {rebounds}/{dips} observed dips recovered in 3d (open dips included).\n" +
-            $"Risk {new[] { "lower", "medium", "high" }[risk]}. {(quick ? "Short-term candidate" : "Time to sell unknown")}. Recent weight {shortWeight}, week 2, month 1. {(personal > 0 ? "Sales contribute 1/3." : "No sale evidence.")} " +
-            (fair == 0 ? "Need observations on multiple days." : $"Ceiling {Price(ceiling)} each. {qty} units in qualifying whole stacks for {Money(cost)}. Estimated gain {Money(gain)} if all resell at fair value after {fee}% cut, before lost deposits.");
+            $"Supply {available} vs typical {supply}. {drops} observed decreases (not sales). {Exposure(id)} {rebounds}/{dips} observed dips recovered in 3d (open dips included).\n" +
+            $"Risk {new[] { "lower", "medium", "high" }[risk]}. {(quick ? "Short-term candidate" : "Time to sell unknown")}. Recent weight {shortWeight}, week 2, month 1. {(personal > 0 ? "Sales contribute 1/3." : "No house-specific receipt prices.")} " +
+            (fair == 0 ? "Need observations on multiple days." : $"Ceiling {Price(ceiling)} each. {qty} units in qualifying whole stacks for {Money(cost)}. Estimated gain {Money(gain)} if all resell at fair value after {fee}% cut, including modeled losses where available.");
+        if (qty>0 && quoted)
+        {
+            long firstSale = qty * (fair*(100-fee)/100) - cost;
+            text += $" Cash to buy and post singles {Money(cost+qty*upfront)}. Gain if each expires once then sells {Signed(firstSale-qty*upfront)}.";
+        }
         if (patch > 0) text += $"\nPost-change only since {DateTimeOffset.FromUnixTimeSeconds(patch):yyyy-MM-dd}. Earlier median {Price(Median(history.Where(x => x.At < patch).Select(x => x.Ask)))}.";
         return new(id, fair, ceiling, qty, cost, gain, risk, quick, text);
     }
@@ -160,10 +173,12 @@ sealed partial class Ledger
         string warning = (db.Gaps(source) ? "Missing scan batches. " : "") + (scan == 0 ? "No current scan. " : Age + " · ");
         if (term != "" && id == 0 && action != "events") return "Specify exact item name or ID. Matches: " +
             string.Join(", ", names.Where(x => x.Value.Contains(term, StringComparison.OrdinalIgnoreCase)).Take(12).Select(x => $"{x.Value} #{x.Key}"));
+        if (action == "sellthrough") return SellThrough(id,offset);
+        if (action == "arbitrage") return Arbitrage(db,source,unit,id,offset);
         if (action == "events")
         {
             var rows = events.Where(e => id != 0 ? e.Item == id : term == "" || e.Kind.Contains(term, StringComparison.OrdinalIgnoreCase) || e.Detail.Contains(term, StringComparison.OrdinalIgnoreCase)).ToArray();
-            return MatchedSales(rows) + $" Observed records {rows.Length}. Net invoice proceeds less purchases {Signed(rows.Where(x => x.Kind is "sale" or "purchase").Sum(x => x.Copper))}. " +
+            return "Character-wide activity across houses. " + MatchedSales(rows) + $" Observed records {rows.Length}. Net invoice proceeds less purchases {Signed(rows.Where(x => x.Kind is "sale" or "purchase").Sum(x => x.Copper))}. " +
                 $"Gold changes {Signed(rows.Where(x => x.Kind == "gold").Sum(x => x.Copper))}. Separate views, never add them. Bag and gold context is inferred. Loot seen is not proof of gathering.\n" +
                 string.Join("\n", rows.Skip(offset).Take(40).Select(e => $"{DateTimeOffset.FromUnixTimeSeconds(e.At).LocalDateTime:g} {e.Kind} {(e.Item == 0 ? "" : Label(e.Item))} ×{e.Qty} {Signed(e.Copper)} {e.Detail}" + (e.Kind == "recipe" ? CraftEvidence(db, source, unit, e, events) : "")));
         }
@@ -195,11 +210,13 @@ sealed partial class Ledger
                     return Label(r.Output) + (margins.Length == 0 ? " unknown" : $" median {Signed(Median(margins))}, latest {Signed(margins.Last())}, profitable {margins.Count(m => m > 0)}/{margins.Length}");
                 }));
         }
+        // Keep formula events for historical margins, but never blend untagged receipt prices into a tagged market.
+        if (Store.House(source)!="Unknown") events.Clear();
         if (id != 0) return warning + Value(id, db.Series(source, id, unit), events.Where(e => e.Item == id), patch).Text;
         var all = db.Prices(source, unit, Store.Cutoff);
         var sales = events.Where(x => x.Kind == "sale").ToLookup(e => e.Item);
         var ranked = stacks.GroupBy(x => x.Key.Item).Where(g => all.ContainsKey(g.Key))
-            .Select(g => Value(g.Key, all[g.Key], sales[g.Key], 0, g)).Where(s => s.Quantity > 0)
+            .Select(g => Value(g.Key, all[g.Key], sales[g.Key], patch, g)).Where(s => s.Quantity > 0)
             .OrderByDescending(s => s.Quick).ThenBy(s => s.Risk).ThenByDescending(s => s.Gain).ToArray();
         return warning + $"{ranked.Length} potential flips before patch review. Check each candidate for hotfixes.\n" +
             string.Join("\n", ranked.Skip(offset).Take(10).Select(x => x.Text));

@@ -82,9 +82,13 @@ local function mail()
                 local id=link and tonumber(link:match("item:(%d+)"))
                 local _,_,_,count=GetInboxItem(i)
                 local label=subject:lower()
-                local reason=label:find("expired") and "expired" or label:find("cancel") and "cancelled" or "mail-seen"
-                record(reason,id,count,money,"observed inbox")
-                db.invoices[key]=time()
+                local reason=label:find("^auction expired") and "expired" or
+                    label:find("^auction cancel") and "cancelled" or "mail-seen"
+                -- Attachment details can arrive on a later MAIL_INBOX_UPDATE.
+                if reason=="mail-seen" or (id and count and count>0) then
+                    record(reason,id,count,money,"observed inbox")
+                    db.invoices[key]=time()
+                end
             end
         elseif not subject then complete=false end
     end

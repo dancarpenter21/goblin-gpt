@@ -1,15 +1,52 @@
 local _, addon = ...
 local frame = CreateFrame("Frame")
 local AH, T = C_AuctionHouse, C_TradeSkillUI
-local db, active, open
--- Full replication shares one account-wide cooldown.
+local db, active, open, house
+-- Match localized zone names as well as map IDs. Never infer a house from
+-- the player's faction alone (a neutral auctioneer serves both factions).
+local function detectHouse()
+    local zone = GetRealZoneText and GetRealZoneText()
+    if zone=="Stranglethorn Vale" or zone=="Tanaris" or zone=="Winterspring" then return "Neutral" end
+    if zone=="Stormwind City" or zone=="Ironforge" or zone=="Darnassus" or
+        zone=="Orgrimmar" or zone=="Thunder Bluff" or zone=="Undercity" then return "Faction" end
+    local map = C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player")
+    local function matches(ids)
+        for _,id in ipairs(ids) do
+            if map == id then return true end
+            local info = C_Map and C_Map.GetMapInfo and C_Map.GetMapInfo(id)
+            if zone and info and info.name == zone then return true end
+        end
+    end
+    if matches({1434,1446,1452,210,71,83}) then return "Neutral" end
+    if matches({1453,1454,1455,1456,1457,1458,84,85,87,88,89,90}) then return "Faction" end
+    local place = GetSubZoneText and GetSubZoneText()
+    if place=="Booty Bay" or place=="Gadgetzan" or place=="Everlook" then return "Neutral" end
+    return "Unknown"
+end
+local function quote(id,bag,slot)
+    local loc = ItemLocation:CreateFromBagAndSlot(bag,slot)
+    local kind = AH.GetItemCommodityStatus(loc)
+    local costs = {}
+    for duration=1,3 do
+        local cost
+        if kind == Enum.ItemCommodityStatus.Commodity then
+            cost = AH.CalculateCommodityDeposit(id,duration,1)
+        elseif kind == Enum.ItemCommodityStatus.Item then
+            cost = AH.CalculateItemDeposit(loc,duration,1)
+        end
+        if type(cost)~="number" or cost<0 then return end
+        costs[duration]=cost
+    end
+    return table.concat({"D",house,id,table.concat(costs,"|")},"|")
+end
+-- Full replication shares one account-wide cooldown across both houses.
 local SCAN_INTERVAL = 15 * 60
 local function coolingDown()
     return time() < GoblinGPTNextScan
 end
 function addon.scanning() return active ~= nil end
 local panel = CreateFrame("Frame", nil, UIParent)
-panel:SetSize(330, 166)
+panel:SetSize(330, 186)
 panel:SetPoint("TOP", 0, -100)
 panel:SetFrameStrata("DIALOG")
 panel:SetMovable(true)
@@ -30,8 +67,10 @@ playerLabel:SetWordWrap(false)
 local summary = panel:CreateFontString(nil,"OVERLAY","GameFontHighlight")
 summary:SetPoint("TOPLEFT",14,-39)
 summary:SetJustifyH("LEFT")
+local scanLabel = panel:CreateFontString(nil,"OVERLAY","GameFontNormal")
+scanLabel:SetPoint("TOPLEFT",14,-78)
 local progress = panel:CreateFontString(nil,"OVERLAY","GameFontNormal")
-progress:SetPoint("TOPLEFT",14,-88)
+progress:SetPoint("TOPLEFT",14,-108)
 progress:SetWidth(302)
 progress:SetJustifyH("LEFT")
 local close = CreateFrame("Button",nil,panel,"UIPanelCloseButton")
@@ -48,24 +87,53 @@ end
 local scanButton = button("Scan AH",12,"scan")
 local syncButton = button("Sync...",170,"sync")
 panel:Hide()
+local scanStamp, lastTick
+local function updateAge()
+    lastTick = time()
+    if not scanStamp then scanLabel:SetText("No AH scan"); return end
+    local seconds = math.max(0, lastTick - scanStamp)
+    local minutes, hours = math.floor(seconds/60), math.floor(seconds/3600)
+    local age = seconds % 60 .. "s"
+    if minutes > 0 then age = minutes % 60 .. "m " .. age end
+    if hours > 0 then age = hours % 24 .. "h " .. age end
+    if hours >= 24 then age = math.floor(hours/24) .. "d " .. age end
+    scanLabel:SetText("AH scan: " .. age .. " ago" .. (hours > 0 and " (stale)" or ""))
+end
+panel:SetScript("OnUpdate",function()
+    if scanStamp and time() ~= lastTick then updateAge() end
+end)
 local function update(message)
     if message then progress:SetText(message) end
     local count = 0
     for _ in pairs(db.recipes) do count=count+1 end
-    local stamp = db.stamp and tonumber(db.stamp:match("^M|(%d+)"))
-    local age = stamp and date("%b %d %H:%M", stamp) or "No scan"
-    summary:SetText(#(db.bags or {}).." tradable items   /   "..count.." recipes\n"..#db.market.." buyouts   /   "..age)
+    local latestHouse = db.stamp and db.stamp:match("|(%a+)$") or "Unknown"
+    local selected = open and house or latestHouse
+    local journal = db.latest[selected]
+    local stamp, listings
+    if journal then
+        stamp, listings = journal:match("^J|%d+|(%d+)|(%d+)|")
+    elseif db.stamp and selected == latestHouse then
+        stamp, listings = db.stamp:match("^M|(%d+)|(%d+)")
+    end
+    scanStamp = tonumber(stamp)
+    updateAge()
+    local market = scanStamp and listings.." buyouts   /   "..date("%b %d %H:%M", scanStamp) or "AH"
+    summary:SetText(#(db.bags or {}).." tradable items   /   "..count.." recipes\n"..selected.." "..market)
     local waiting = coolingDown()
     scanButton:SetEnabled(open and not active and not waiting or false)
     scanButton:SetText(active and "Scanning..." or waiting and date("Ready %H:%M:%S", GoblinGPTNextScan) or "Scan AH")
     syncButton:SetEnabled(not active)
+end
+local function scanPrompt()
+    return house=="Unknown" and "Choose /goblin neutral or /goblin faction before scanning." or
+        "Scan the "..house.." auction house?"
 end
 local function refreshAtExpiry()
     local deadline = GoblinGPTNextScan
     local delay = deadline-time()
     if delay > 0 then
         C_Timer.After(delay,function()
-            if deadline == GoblinGPTNextScan and open and not active then update("Scan the auction house?") end
+            if deadline == GoblinGPTNextScan and open and not active then update(scanPrompt()) end
         end)
     end
 end
@@ -77,6 +145,20 @@ local function markRequest()
 end
 local function say(s) print("|cff8fe488GoblinGPT|r "..s) end
 local function clean(s) return (s or ""):gsub("[|%c\\"..string.char(34).."]", " ") end
+local pendingVendor={}
+local function vendor(id,loaded)
+    local info=C_Item.GetItemInfo or GetItemInfo
+    if not info or (pendingVendor[id] and not loaded) then return end
+    local sell=select(11,info(id))
+    if type(sell)=="number" and sell>=0 then
+        db.vendor[id]="V|"..id.."|"..sell
+        pendingVendor[id]=nil
+    elseif not loaded then
+        db.vendor[id]=nil
+        pendingVendor[id]=true
+        C_Item.RequestLoadItemDataByID(id)
+    end
+end
 local function remember(id, name)
     if not id or db.names[id] then return end
     name = name or C_Item.GetItemNameByID(id)
@@ -84,7 +166,88 @@ local function remember(id, name)
     else C_Item.RequestLoadItemDataByID(id) end
 end
 
-local function bags()
+local slots={"Head","Neck","Shoulders","Shirt","Chest","Waist","Legs","Feet","Wrists","Hands",
+    "Finger 1","Finger 2","Trinket 1","Trinket 2","Back","Main hand","Off hand","Ranged","Tabard"}
+local function equipment()
+    if not GetInventoryItemID then return end
+    local rows={"G|Player|"..UnitLevel("player").."|"..clean(UnitClass("player")).."|"..time()}
+    for slot,label in ipairs(slots) do
+        local id=GetInventoryItemID("player",slot)
+        if id and id>0 then
+            remember(id)
+            local link=GetInventoryItemLink("player",slot)
+            local details={}
+            if link then
+                details[1]=clean(link:match("%[(.-)%]"))
+                local stats=C_Item.GetItemStats or GetItemStats
+                local ok,values=pcall(stats,link)
+                if ok and type(values)=="table" then
+                    local attributes={}
+                    for key,value in pairs(values) do
+                        attributes[#attributes+1]=clean(_G[key] or key).." "..value
+                    end
+                    table.sort(attributes)
+                    details[2]=table.concat(attributes,", ")
+                end
+            end
+            rows[#rows+1]="G|"..label.."|"..id.."|"..table.concat(details," ")
+        end
+    end
+    db.equipment=rows
+end
+
+local bankOpen=false
+local function readBank()
+    local counts={}
+    local function read(bag,first)
+        local slots=C_Container.GetContainerNumSlots(bag)
+        if not slots or (first and slots<1) then return false end
+        for slot=1,slots do
+            local info=C_Container.GetContainerItemInfo(bag,slot)
+            if info then
+                local id=info.itemID
+                if not id or not info.stackCount or info.stackCount<1 then return false end
+                remember(id)
+                local row=counts[id] or {"K",id,0,0}
+                local column=info.isBound and 4 or 3
+                row[column]=row[column]+info.stackCount
+                counts[id]=row
+            elseif C_Container.GetContainerItemID and C_Container.GetContainerItemID(bag,slot) then
+                return false
+            end
+        end
+        return true
+    end
+    local index=Enum and Enum.BagIndex
+    if index and index.CharacterBankTab_1 then
+        local tabs=C_Bank.FetchPurchasedBankTabData(Enum.BankType.Character)
+        if not tabs or #tabs==0 then return end
+        for i=1,#tabs do
+            local bag=index["CharacterBankTab_"..i]
+            if not bag or not read(bag,i==1) then return end
+        end
+    else
+        if not read(BANK_CONTAINER or -1,true) then return end
+        for i=1,NUM_BANKBAGSLOTS do
+            if not read(NUM_BAG_SLOTS+i,false) then return end
+        end
+    end
+    local rows={"K|"..time()}
+    for _,row in pairs(counts) do rows[#rows+1]=table.concat(row,"|") end
+    return rows
+end
+local function captureBank()
+    if not bankOpen then return end
+    local ok,rows=pcall(readBank)
+    if ok and rows then
+        db.bank=rows
+        return true
+    end
+end
+
+local function bags(capture)
+    equipment()
+    local quotes = capture and {}
     if C_Container.GetContainerNumSlots(0) == 0 then return end
     local counts, bound = {}, {}
     local function readBag(bag)
@@ -92,6 +255,11 @@ local function bags()
             local info = C_Container.GetContainerItemInfo(bag,slot)
             if info and info.itemID then
                 local id = info.itemID
+                if not db.vendor[id] then vendor(id) end
+                if quotes and not info.isBound and not quotes[id] then
+                    local ok,row=pcall(quote,id,bag,slot)
+                    if ok then quotes[id]=row end
+                end
                 local inventory = info.isBound and bound or counts
                 inventory[id] = (inventory[id] or 0) + info.stackCount
                 remember(id)
@@ -101,6 +269,7 @@ local function bags()
     for bag=0,NUM_BAG_SLOTS do readBag(bag) end
     local reagentBag = Enum and Enum.BagIndex and Enum.BagIndex.ReagentBag
     if reagentBag and reagentBag > NUM_BAG_SLOTS then readBag(reagentBag) end
+    if quotes then db.quotes[house]=quotes end
     addon.observe(counts,bound)
     db.bags = {}
     db.bound = {}
@@ -115,17 +284,20 @@ local function recipes()
     if T.IsTradeSkillGuild and T.IsTradeSkillGuild() then return end
     local ids = T.GetAllRecipeIDs() or {}
     if #ids == 0 then return end
+    local professionName="?"
     if T.GetBaseProfessionInfo then
         local profession = T.GetBaseProfessionInfo()
         if profession and profession.professionName then
             local name = clean(profession.professionName)
+            professionName=name
             db.professions[name] = table.concat({"P",name,profession.skillLevel or "?",profession.maxSkillLevel or "?",time()},"|")
         end
     end
     for _,id in ipairs(ids) do
         local info = T.GetRecipeInfo(id)
         if info then
-            db.learned[id] = info.learned and ("L|"..id.."|"..clean(info.name or tostring(id))) or nil
+            local color=({[0]="orange","yellow","green","gray"})[info.relativeDifficulty] or "unknown"
+            db.learned[id] = info.learned and table.concat({"L",id,clean(info.name or tostring(id)),professionName,color},"|") or nil
         end
         if info and info.learned and not info.isRecraft and not info.isSalvageRecipe then
             local s = T.GetRecipeSchematic(id,false)
@@ -160,7 +332,7 @@ local function received()
     if not active or active.reading then return end
     local scan, total, i, rows = active, AH.GetNumReplicateItems(), 0, {}
     scan.reading = true
-    local grouped = {}
+    local grouped,checked = {},{}
     local function chunk()
         if active ~= scan then return end
         local stop = math.min(i+800,total)
@@ -170,7 +342,11 @@ local function received()
                 rows[#rows+1] = table.concat({"A",id,n,buy},"|")
                 local key=id..","..n..","..buy
                 grouped[key]=(grouped[key] or 0)+1
-                if name then remember(id,name) end
+                if not checked[id] then
+                    checked[id]=true
+                    vendor(id)
+                    remember(id,name)
+                end
             end
             i=i+1
         end
@@ -189,11 +365,14 @@ local function received()
         db.scanSeq=(db.scanSeq or 0)+1
         local packed={}
         for key,n in pairs(grouped) do packed[#packed+1]=key..","..n end
-        table.insert(db.batch,table.concat({"J",db.scanSeq,stamp,#rows,table.concat(packed,";")},"|"))
+        local journal=table.concat({"J",db.scanSeq,stamp,#rows,table.concat(packed,";"),scan.house},"|")
+        table.insert(db.batch,journal)
+        db.latest[scan.house]=journal
         db.market=rows
-        db.stamp="M|"..stamp.."|"..#rows.."|"..db.scanSeq
-        update("Scan complete.")
-        bags()
+        db.stamp="M|"..stamp.."|"..#rows.."|"..db.scanSeq.."|"..scan.house
+        update("Scan complete. "..scan.house.." AH")
+        db.quotes[scan.house]=nil
+        bags(true)
         say("Scan complete: "..#rows.." listings captured. Type /reload in chat to save them.")
         StaticPopup_Show("GOBLINGPT_SYNC",#rows)
         if SOUNDKIT and SOUNDKIT.READY_CHECK then PlaySound(SOUNDKIT.READY_CHECK) end
@@ -208,17 +387,24 @@ StaticPopupDialogs.GOBLINGPT_SYNC = {
 }
 SLASH_GOBLINGPT1="/goblin"
 SlashCmdList.GOBLINGPT=function(msg)
-    if msg=="crates" then
+    if msg=="neutral" or msg=="faction" then
+        if not open or active then say("Open the AH and select a house before scanning."); return end
+        house=msg=="neutral" and "Neutral" or "Faction"
+        update(house.." AH selected for this visit.")
+    elseif msg=="crates" then
         addon.crateLog()
     elseif msg=="status" or msg=="" then
         update()
         panel:Show()
     elseif msg=="sync" then
         if active then say("Still scanning."); return end
+        if bankOpen then
+            say(captureBank() and "Character bank captured." or "Bank unavailable. Wait for it to load and sync again.")
+        end
         bags()
         StaticPopup_Show("GOBLINGPT_SYNC",#db.market)
     elseif msg=="scan" then
-        if not open then say("Open the auction house first. Use /goblin sync for bags only."); return end
+        if not open then say("Open the auction house first. Use /goblin sync for bags and gear."); return end
         if active then say("Already scanning."); return end
         if coolingDown() then say(date("Next scan at %H:%M:%S.",GoblinGPTNextScan)); return end
         if (addon.crateBusy and addon.crateBusy()) or
@@ -226,7 +412,8 @@ SlashCmdList.GOBLINGPT=function(msg)
             say("Auction house busy. Try again when searches finish.")
             return
         end
-        local scan={}
+        if house=="Unknown" then say("Select /goblin neutral or /goblin faction before scanning."); return end
+        local scan={house=house}
         active=scan
         StaticPopup_Hide("GOBLINGPT_SYNC")
         panel:Show()
@@ -252,15 +439,28 @@ SlashCmdList.GOBLINGPT=function(msg)
         say("Recipes cleared. Reopen professions.")
     else say("/goblin status • /goblin scan • /goblin sync • /goblin reset") end
 end
-for _,e in ipairs({"PLAYER_LOGIN","PLAYER_ENTERING_WORLD","BAG_UPDATE_DELAYED","PLAYER_MONEY","TRADE_SKILL_SHOW","TRADE_SKILL_LIST_UPDATE",
+for _,e in ipairs({"PLAYER_LOGIN","PLAYER_ENTERING_WORLD","PLAYER_EQUIPMENT_CHANGED","BAG_UPDATE_DELAYED","PLAYER_MONEY","TRADE_SKILL_SHOW","TRADE_SKILL_LIST_UPDATE",
+    "BANKFRAME_OPENED","BANKFRAME_CLOSED","PLAYERBANKSLOTS_CHANGED",
     "AUCTION_HOUSE_SHOW","AUCTION_HOUSE_CLOSED","REPLICATE_ITEM_LIST_UPDATE","ITEM_DATA_LOAD_RESULT"}) do
     frame:RegisterEvent(e)
+end
+for _,e in ipairs({"BANK_TABS_CHANGED","BAG_CONTAINER_UPDATE"}) do
+    pcall(frame.RegisterEvent,frame,e)
 end
 frame:SetScript("OnEvent",function(_,e,id,success)
     if e=="PLAYER_LOGIN" then
         playerLabel:SetText(UnitName("player").." - "..GetRealmName())
         GoblinLedger=GoblinLedger or {market={},recipes={},names={}}
         db=GoblinLedger
+        db.vendor=db.vendor or {}
+        pendingVendor={}
+        db.latest=db.latest or {}
+        db.quotes=db.quotes or {}
+        for key,row in pairs(db.latest) do
+            if tonumber(row:match("^J|%d+|(%d+)"))<time()-60*86400 then
+                db.latest[key],db.quotes[key]=nil,nil
+            end
+        end
         db.previous={}
         for _,row in ipairs(db.batch or {}) do
             if tonumber(row:match("^J|%d+|(%d+)"))>=time()-60*86400 then
@@ -285,14 +485,23 @@ frame:SetScript("OnEvent",function(_,e,id,success)
         for id in pairs(addon.bundles) do remember(id) end
         update("Open the auction house to scan.")
     elseif not db then return
+    elseif e=="BANKFRAME_OPENED" then
+        bankOpen=true
+        C_Timer.After(0.3,captureBank)
+    elseif e=="BANKFRAME_CLOSED" then bankOpen=false
+    elseif e=="PLAYERBANKSLOTS_CHANGED" or e=="BANK_TABS_CHANGED" or e=="BAG_CONTAINER_UPDATE" then captureBank()
+    elseif e=="PLAYER_EQUIPMENT_CHANGED" then equipment()
     elseif e=="PLAYER_ENTERING_WORLD" or e=="BAG_UPDATE_DELAYED" or e=="PLAYER_MONEY" then
+        if e=="BAG_UPDATE_DELAYED" then captureBank() end
         bags()
     elseif e=="TRADE_SKILL_SHOW" or e=="TRADE_SKILL_LIST_UPDATE" then C_Timer.After(0.3,recipes)
     elseif e=="AUCTION_HOUSE_SHOW" then
         open=true
+        local ok,detected=pcall(detectHouse)
+        house=ok and detected or "Unknown"
         bags()
         if not active and not coolingDown() then
-            update("Scan the auction house?")
+            update(scanPrompt())
             panel:Show()
         elseif not active then
             update("Full scan on cooldown.")
@@ -303,5 +512,11 @@ frame:SetScript("OnEvent",function(_,e,id,success)
         panel:Hide()
         update("Open the auction house to scan.")
     elseif e=="REPLICATE_ITEM_LIST_UPDATE" then received()
-    elseif e=="ITEM_DATA_LOAD_RESULT" and success and C_Item.GetItemNameByID(id) then remember(id) end
+    elseif e=="ITEM_DATA_LOAD_RESULT" then
+        if pendingVendor[id] then
+            pendingVendor[id]=nil
+            if success then vendor(id,true) end
+        end
+        if success and C_Item.GetItemNameByID(id) then remember(id) end
+    end
 end)

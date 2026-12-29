@@ -138,16 +138,26 @@ sealed partial class Store
             }
             else
             {
-                if (a.Length != 4) throw new InvalidDataException("Incomplete scan");
-                SaveScan(source, seq, at, int.Parse(a[2]), Packed(a[3]));
+                if (a.Length is not (4 or 5)) throw new InvalidDataException("Incomplete scan");
+                SaveScan(MarketSource(source,a.ElementAtOrDefault(4)), seq, at, int.Parse(a[2]), Packed(a[3]));
             }
         }
-        var stamp = Regex.Match(data, @"""M\|(\d+)\|(\d+)(?:\|(\d+))?""");
+        var stamp = Regex.Match(data, @"""M\|(\d+)\|(\d+)(?:\|(\d+))?(?:\|(\w+))?""");
         if (stamp.Success)
-            SaveScan(source, stamp.Groups[3].Success ? long.Parse(stamp.Groups[3].Value) : 0,
+            SaveScan(MarketSource(source,stamp.Groups[4].Value), stamp.Groups[3].Success ? long.Parse(stamp.Groups[3].Value) : 0,
                 long.Parse(stamp.Groups[1].Value), int.Parse(stamp.Groups[2].Value),
                 Listing.Matches(data).Select(x => (int.Parse(x.Groups[1].Value), int.Parse(x.Groups[2].Value), long.Parse(x.Groups[3].Value), 1)));
     }
+    // A pipe cannot occur in a Windows file path. Old scans retain their original key.
+    internal static string FileSource(string source) => source.Split('|')[0];
+    internal static string House(string source) => source.Split('|').ElementAtOrDefault(1) ?? "Unknown";
+    static string MarketSource(string path,string? house) => house switch
+    {
+        null or "" or "Unknown" => path,
+        "Neutral" or "Faction" => path + "|" + house,
+        _ => throw new InvalidDataException("Invalid auction house")
+    };
+
     static IEnumerable<(int, int, long, int)> Packed(string data)
     {
         foreach (var row in data.Split(';', StringSplitOptions.RemoveEmptyEntries))
