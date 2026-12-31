@@ -53,14 +53,15 @@ internal record LinkData(int Kind,string Character,long Stamp,long Gold,List<Lin
 
 internal sealed class LinkDecoder
 {
-    sealed class Batch(uint sum,int size)
+    sealed class Batch<T>(uint sum,int size) where T:class
     {
         public readonly uint Sum=sum;
         public readonly byte[] Bytes=new byte[size];
         public readonly HashSet<int> Pages=[];
-        public LinkData? Result;
+        public T? Result;
     }
-    readonly Batch?[] batches=new Batch?[4];
+    readonly Batch<LinkData>?[] batches=new Batch<LinkData>?[4];
+    Batch<OwnedSnapshot>? owned;
     internal static uint Check(ReadOnlySpan<byte> bytes)
     {
         uint a=1,b=0;
@@ -92,24 +93,41 @@ internal sealed class LinkDecoder
     {
         Span<byte> frame=stackalloc byte[96];
         if(!ReadFrame(pixels,frame)) return null;
-        int kind=frame[3]&127;
+        int kind=frame[3]&63;
         if(kind is <1 or >3) return null;
+        return Assemble(frame,ref batches[kind],bytes=>LinkData.Parse(kind,bytes));
+    }
+    internal OwnedSnapshot? ReadOwned(ReadOnlySpan<int> pixels)
+    {
+        Span<byte> frame=stackalloc byte[96];
+        if(!ReadFrame(pixels,frame) || frame[3]!=6) return null;
+        return Assemble(frame,ref owned,OwnedSnapshot.Parse);
+    }
+    internal void ResetOwned() => owned=null;
+    static T? Assemble<T>(ReadOnlySpan<byte> frame,ref Batch<T>? batch,Func<byte[],T> parse) where T:class
+    {
         uint sum=BinaryPrimitives.ReadUInt32LittleEndian(frame[4..]);
         int size=BinaryPrimitives.ReadInt32LittleEndian(frame[8..])&0xffffff;
         int index=BinaryPrimitives.ReadUInt16LittleEndian(frame[12..]);
         if(size<=index*78 || size>1048576) return null;
-        var b=batches[kind];
-        if(b==null || b.Sum!=sum || b.Bytes.Length!=size) b=batches[kind]=new(sum,size);
+        var b=batch;
+        if(b==null || b.Sum!=sum || b.Bytes.Length!=size) b=batch=new(sum,size);
         if(b.Result!=null) return b.Result;
-        frame.Slice(14,Math.Min(78,size-index*78)).CopyTo(b.Bytes.AsSpan(index*78));
-        b.Pages.Add(index);
+        var payload=frame.Slice(14,Math.Min(78,size-index*78));
+        var destination=b.Bytes.AsSpan(index*78,payload.Length);
+        if(!b.Pages.Add(index))
+        {
+            if(!payload.SequenceEqual(destination)) batch=null;
+            return null;
+        }
+        payload.CopyTo(destination);
         if(b.Pages.Count!=(size+77)/78) return null;
         if(Check(b.Bytes)==sum)
         {
-            try { return b.Result=LinkData.Parse(kind,b.Bytes); }
+            try { return b.Result=parse(b.Bytes); }
             catch(Exception e) when(e is IOException or InvalidDataException or ArgumentException or FormatException) {}
         }
-        batches[kind]=null;
+        batch=null;
         return null;
     }
 }

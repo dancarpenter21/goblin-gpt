@@ -102,7 +102,8 @@ if probePath then
         end
     end
     addon.linkLayout({{},{},{edge=1,pos=1,length=1}})
-    assert(bar.y==0 and children[1].y==6 and children[2].y==height-6)
+    assert(bar.x==0 and bar.y==0 and bar.width==384 and children[2].y==height-6)
+    assert(children[1].x==0 and children[1].y==18 and children[1].height==1152)
     print("PASS 144 independent edge layouts with reserved market rows")
     local probe=assert(io.open(probePath,"wb"))
     for i=1,300 do
@@ -117,6 +118,8 @@ if probePath then
     bar:OnUpdate(1)
     assert(bar.visible and not children[1].visible and not children[2].visible)
     width,height=3840,2160
+    addon.linkLayout()
+    assert(children[1].x==0 and children[1].y==18 and children[1].height==1920)
     local mixed={{edge=1,pos=1,length=1},{edge=2,pos=2,length=2},{edge=3,pos=1,length=5}}
     addon.linkLayout(mixed)
     assert(children[2].width==3840 and children[2].height==6 and children[2].parts==10)
@@ -168,6 +171,38 @@ assert(not bar.visible)
 addon.setLinkEnabled(true)
 bar:OnUpdate(.1)
 assert(bar.visible and string.char(unpack(cells,1,256))==string.rep(string.char(0),256))
+local ownedPath=ownedFile or (arg and arg[4])
+if ownedPath then
+    addon.linkLayout({{edge=1,pos=1},{edge=2,pos=2,length=1}})
+    local t={ids={}}
+    addon.linkBag(t,0,1)
+    addon.linkSlot(t,nil)
+    addon.linkUpdate(1,t)
+    local rows={}
+    for i=1,50 do rows[i]={4000000000+i,42,i,"listing",10000000001,1,0,1200} end
+    rows[2]={2,43,2,"ah-unknown",nil,0,nil,nil}
+    rows[3]={747038304,4603,10,"ah-sold",350,1,nil,3399}
+    rows[7]={747038304,4603,1,"ah-sold",35,1,nil,3400}
+    local function capture(path)
+        local out=assert(io.open(path,"wb"))
+        for i=1,120 do
+            now=now+.1
+            bar:OnUpdate(.1)
+            if not children[1].visible then break end
+            out:write(string.char(unpack(cells,1,256)),string.char(unpack(children[1].cells,1,256)))
+        end
+        out:close()
+        assert(not children[1].visible)
+    end
+    addon.sendAuctions("Faction",rows)
+    assert(addon.sendMarket("J|1|"..time().."|1|42,1,200,1|Faction"))
+    capture(ownedPath)
+    addon.stopMarket()
+    assert(addon.replayAuctions("Unknown"):find("Faction"))
+    capture(ownedPath..".replay")
+    addon.sendAuctions("Faction",{})
+    capture(ownedPath..".empty")
+end
 local marketFile=marketFile or (arg and arg[3])
 if marketFile then
     width,height=3840,2160

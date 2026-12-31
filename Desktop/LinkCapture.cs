@@ -81,14 +81,50 @@ internal sealed class LinkCapture(bool probe=false) : IDisposable
     }
 
     const int Area=384*6;
-    readonly int[] pixels=new int[Area*(probe?3:2)],raw=new int[Area*16],sample=new int[Area*16];
-    readonly int[][] pages=[new int[Area*16],new int[Area*16]];
-    readonly int[] counts=new int[2];
+    readonly int[] pixels=new int[Area*3],raw=new int[Area*16],sample=new int[Area*16];
+    readonly int[][] pages=[new int[Area*16],new int[Area*16],new int[Area*16]];
+    readonly int[] counts=new int[3];
     readonly LinkDecoder decoder=new();
-    readonly Strip?[] locked=new Strip?[probe?3:2];
+    readonly Strip?[] locked=new Strip?[3];
     Strip[] positions=[];
     int width,height,cursor;
-    bool marketActive;
+    bool marketActive,ownedActive;
+    internal OwnedSnapshot? Owned { get; private set; }
+    internal static int CheckOwned()
+    {
+        using var capture=new LinkCapture();
+        var window=FindWindow();
+        if(window==0) { Console.WriteLine("No Forever window."); return 1; }
+        bool inventory=false,advertised=false,located=false;
+        long end=Environment.TickCount64+90000;
+        while(Environment.TickCount64<end)
+        {
+            capture.ReadLive(window);
+            if(!inventory && capture.counts[0]>0)
+            {
+                inventory=true;
+                Console.WriteLine("Inventory visible.");
+            }
+            if(!advertised && capture.ownedActive)
+            {
+                advertised=true;
+                Console.WriteLine("Inventory advertises personal auctions.");
+            }
+            if(!located && capture.counts[2]>0)
+            {
+                located=true;
+                Console.WriteLine($"Auction strip {capture.locked[2]}");
+            }
+            if(capture.Owned is OwnedSnapshot list)
+            {
+                Console.WriteLine($"Verified {list.House} snapshot at {list.Captured}, {list.Rows.Count} rows, {list.AuctionCount} auction IDs.");
+                return 0;
+            }
+            Thread.Sleep(25);
+        }
+        Console.WriteLine("No complete personal auction snapshot in 90 seconds.");
+        return 1;
+    }
     readonly MarketReceiver market=new();
     internal int MarketProgress => marketActive?market.Percent:-1;
     internal MarketScan? Completed { get; private set; }
@@ -125,11 +161,20 @@ internal sealed class LinkCapture(bool probe=false) : IDisposable
             if(!LinkDecoder.ReadFrame(sample.AsSpan(slot*Area,Area),frame)) continue;
             int lane=Lane(frame[3]);
             if(probe && lane>0) return lane;
-            if(lane!=0 && (probe || frame[3] is not (4 or 5))) continue;
+            if(lane!=0)
+            {
+                if(probe) continue;
+                lane=frame[3] switch { 4 or 5=>1, 6=>2, _=>-1 };
+                if(lane<0) continue;
+            }
             if(strip.Expand(slot,frame[11],width,height) is not Strip actual) continue;
             span=actual;
-            if(lane==0) marketActive=frame[3]>=128;
-            return lane==0?0:1;
+            if(lane==0)
+            {
+                marketActive=(frame[3]&128)!=0;
+                ownedActive=(frame[3]&64)!=0;
+            }
+            return lane;
         }
         return -1;
     }
@@ -149,15 +194,19 @@ internal sealed class LinkCapture(bool probe=false) : IDisposable
         if(!LinkDecoder.ReadFrame(sample,frame)) return -1;
         return Lane(frame[3]);
     }
-    static int Lane(byte kind) => kind switch { 1 or 2 or 3 or 129 or 130 or 131=>0, 241=>1, 242=>2, _=>-1 };
+    static int Lane(byte kind) => kind switch { _ when (kind&63) is >=1 and <=3=>0, 241=>1, 242=>2, _=>-1 };
     internal LinkData? ReadLive(nint hwnd)
     {
         Completed=null;
+        Owned=null;
         var frame=CapturePixels(hwnd);
         if(frame==null) return null;
         if(marketActive)
             for(int i=0;i<counts[1];i++)
                 Completed??=market.Read(pages[1].AsSpan(i*Area,Area));
+        if(!ownedActive) decoder.ResetOwned();
+        else for(int i=0;i<counts[2];i++)
+            Owned??=decoder.ReadOwned(pages[2].AsSpan(i*Area,Area));
         return DecodeInventory();
     }
     internal LinkData? DecodeInventory()
@@ -195,9 +244,12 @@ internal sealed class LinkCapture(bool probe=false) : IDisposable
             Array.Clear(counts);
             Array.Clear(pixels);
             int missing=0;
-            int lanes=probe?3:marketActive?2:1;
-            for(int i=0;i<lanes;i++)
+            bool Active(int i) => probe || i==0 || (i==1 ? marketActive : ownedActive);
+            int lanes=0;
+            for(int i=0;i<3;i++)
             {
+                if(!Active(i)) continue;
+                lanes++;
                 // Read every complete bottom page on first acquisition, even if
                 // an overlay hides the first one. Keep discovery for older addons.
                 if(!probe && i==1 && locked[i]==null)
@@ -217,7 +269,7 @@ internal sealed class LinkCapture(bool probe=false) : IDisposable
                 {
                     var s=positions[cursor++];
                     int lane=Read(dc,pos,s,out var span);
-                    if(lane>=0 && lane<lanes && locked[lane]==null)
+                    if(lane>=0 && Active(lane) && locked[lane]==null)
                     {
                         Accept(lane,s,span);
                         missing--;
@@ -272,10 +324,8 @@ public partial class MainWindow
             if(candidate=="demo") continue;
             var folder=Directory.GetParent(Store.FileSource(candidate))?.Parent;
             if(folder?.Parent==null) continue;
-            if(string.Equals(folder.Name+" · "+folder.Parent.Name,character,StringComparison.OrdinalIgnoreCase))
-                return candidate;
-            // Forever saves First-Surname under a numeric realm and can report only First.
-            if(character==folder.Name.Split('-')[0]+" · ")
+            if(string.Equals(folder.Name+" · "+folder.Parent.Name,character,StringComparison.OrdinalIgnoreCase) ||
+                character==folder.Name.Split('-')[0]+" · ")
             {
                 if(match!=null && Store.FileSource(match)!=Store.FileSource(candidate)) return null;
                 match??=candidate;
@@ -301,13 +351,15 @@ public partial class MainWindow
                 }
                 var data=capture.ReadLive(hwnd);
                 var scan=capture.Completed;
+                var owned=capture.Owned;
                 int progress=capture.MarketProgress;
-                if(data!=null || scan!=null || progress!=marketPercent)
+                if(data!=null || owned!=null || scan!=null || progress!=marketPercent)
                     await Dispatcher.InvokeAsync(()=>{
                         if(progress<0 && marketPercent is >=0 and <100)
                             Note.Text="Incomplete market. Previous prices retained. Clear the bottom 6 pixels of WoW and the inventory bar, then use /goblin link market to resend.";
                         if(progress!=marketPercent) UpdateMarketProgress(progress);
                         if(data!=null) ReceiveLink(data);
+                        if(owned!=null) ReceiveOwned(owned);
                         if(scan!=null) { pendingMarket=scan; ApplyMarket(); }
                     },System.Windows.Threading.DispatcherPriority.Background,token);
                 await Task.Delay(hwnd==0?1500:progress>=0?15:30,token);

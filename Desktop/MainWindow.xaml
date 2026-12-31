@@ -136,6 +136,8 @@
    <TextBlock Name="ScanAge" DockPanel.Dock="Top" Margin="1,0,0,9" Foreground="#D9B675"
               FontSize="13" FontWeight="SemiBold" TextWrapping="Wrap"
               ToolTip="Latest complete scan for this character and house. Keep both strips visible during transfers. Use /goblin link market to resend."/>
+   <Button Name="OwnedButton" DockPanel.Dock="Top" Visibility="Collapsed" Margin="0,0,0,8"
+           HorizontalAlignment="Left" Click="ShowOwned" ToolTip="Inspect the last complete personal auction snapshot. Read only."/>
    <DockPanel Name="MarketTransfer" DockPanel.Dock="Top" Visibility="Collapsed" Margin="1,0,1,9"
               ToolTip="Keep both GoblinLink strips visible until the scan is verified.">
     <TextBlock Name="MarketLabel" Foreground="#B4D3C8" FontSize="12" Margin="0,0,10,0"/>

@@ -18,16 +18,51 @@ The opt-in probe keeps the existing inventory stream and adds two independent st
 
 ## Phase 1 — personal auctions
 
-- Keep strip 1 for bags, bank, names and gold. On strip 2 send owned auction snapshots and a bounded replay of auction events from Economy.lua. Start with a desktop comparison report before enabling ledger writes.
-- Include character, realm, house, capture time, auction ID, item, quantity, status, deposit and price basis. Preserve posting terms, event sequence and invoice references. Use the existing history import keys so a later disk sync cannot double-count observations. Keep ambiguous receipts unresolved.
-- Replace active listings only for complete, newer snapshots of the matching character and house. A missing auction alone never proves a sale. Keep the previous snapshot during partial reads. Repeat bursts on a timer, then hide the strip. Offer manual replay for late receivers. The addon has no acknowledgment channel.
-- Test empty and partial results, posting, cancellation, expiry, identical invoices, collection, interrupted capture, character and house switches, and replay after /reload. Compare live and disk reports for counts, copper totals and experiment labels.
+**Read-only preview implemented.** Kind 6 carries owned snapshots. Inventory flag 64 advertises this transfer alongside market flag 128. The desktop displays verified snapshots in memory. Event replay, comparison reports and ledger writes remain planned. The first live check is to post an auction and see it on the desktop before reloading. Then cover the full lifecycle through mail collection. Keep the existing inventory and full market transfers independent.
+
+### 1. Capture two kinds of evidence
+
+- [x] In `Economy.lua`, capture the complete owned list during `owned()` before the 15-minute suppression of unchanged journal entries. Include auction ID, item, quantity, status, price and basis, deposit and time remaining when known. Preserve unknown values. Keep posting terms in their original events.
+- [x] Require full results, a known house and valid rows before publishing a replacement. Preserve split rows for the same auction ID and item. Reject conflicting items under one ID. A verified empty list clears that house. A partial or unavailable result leaves the last complete list in place. A disappearance alone has no sale value.
+- [ ] Reuse the original `E` rows for posts, listing observations, AH status changes, missing listings and cancellations. Add auction invoices, expirations, cancellations by mail, collections and returns in the next milestone. Preserve receipt references. Exclude unrelated mail, bag, gold and crafting events. Filtered sequence numbers can have gaps.
+- [ ] Keep snapshots separate from historical events. Never manufacture a new listing event on replay. Mail without a known house stays scoped to the character. Never infer its house from the last market scan.
+
+### 2. Send short bursts on bar two
+
+- [ ] Add distinct frame kinds in `Link.lua` and the desktop decoder. Advertise auction activity independently of the market. Include protocol version, character, realm, capture time, session and transfer IDs, payload kind, house where applicable, row count, page index and total, sizes and checksums. Bound decoded sizes before allocation.
+- [ ] Batch rapid updates and freeze each payload during transmission. Queue new events and coalesce pending snapshots per house. Start with two passes, then hide the bar. Measure before tuning. Keep the latest complete snapshot per house and a bounded recent event replay. Include referenced receipts when available. Mark incomplete history explicitly and retain disk sync for backfill.
+- [ ] Add `/goblin link auctions` to replay cached evidence without another scan. Report capture age and unavailable data. Respect link off and preview mode. Resume pending real data after preview. The addon can report sending only. The desktop confirms receipt.
+
+### 3. Compare before enabling writes
+
+- [ ] Start with an opt-in desktop diagnostic using `LinkCapture.cs` and a temporary database. Resolve the same character file as disk sync. Require an initial disk sync for unknown or ambiguous characters. Never route by the selected chat or pinned market.
+- [ ] Stage pages by sender and transfer. Accept reordered and duplicate pages, expire incomplete transfers and reject conflicting pages, malformed rows or checksum failures. Apply only newer complete snapshots per character and house. Use capture order for same-second updates and reject ambiguous replacements.
+- [ ] Compare live event fields against the same filtered disk journal after `/reload`. Compare the snapshot against the in-game owned list at capture time. Disk events suppress unchanged rows, so their count cannot validate a snapshot. Report missing, extra and differing records separately.
+
+### 4. Enable ledger updates and advice
+
+- [ ] Share the event importer in `History.cs`. Commit validated batches atomically using the existing character file, timestamp and sequence key. Ignore exact duplicates, flag conflicting records and preserve the 60-day cutoff and auction test labels. Verify live-first and disk-first imports.
+- [ ] Use complete snapshots for the current owned list and the existing `Auctions.cs` logic for lifecycle evidence. Reconcile newer events with older snapshots so a cancelled listing cannot reappear on replay. Show last confirmed time and stale or partial state independently of inventory and market freshness.
+- [ ] Keep sale proceeds, deposit refunds and money collected distinct. Never count collection as another sale. Leave uncertain invoice matches unresolved. Compare personal asks with the latest matching house scan, showing both timestamps. Keep confirmed personal outcomes separate from market asking prices.
+
+### Release checks
+
+| Test | Pass condition |
+|---|---|
+| Offline Lua encoder to C# decoder | Exact round trip for empty, large and multi-page lists. Dropped, corrupt or mixed transfers leave prior state intact. Diagnostic frames never write. |
+| Post, refresh, cancel, expire and return | Correct IDs, terms, stack counts and states before reload. Partial results cannot clear the list. Missing alone never becomes sold. |
+| Sale, identical invoices, purchase and collection | Each receipt counted once. Unmatched evidence stays visible. Copper totals and experiment labels match disk after reload and replay. |
+| Late desktop start, link toggle, character and house switches | Replay restores available evidence without cross-character or cross-house changes. Older data cannot overwrite newer observations. |
+| Simultaneous full market scan and bag changes | Market counts still match disk. Inventory stays within its five-second live window. Record auction receipt latency, bar visibility and dropped pages at normal and low FPS. |
+
+Enable live writes by default only after these checks pass. Keep a receiver switch to disable auction writes independently and preserve ordinary `/reload` import. Defer automatic pricing recommendations until the underlying reports agree.
 
 ## Implemented full scans
 
 The third strip now sends complete grouped buyouts independently of the personal auction stream. Kinds 4 and 5 carry data and recovery pages. Inventory kinds 1 to 3 set their high bit to advertise a market stream so edge searches can stay idle at other times. The market receiver uses a separate bounded assembly up to 65,536 pages of 78 bytes. Every page and the full payload must pass checksums. Two passes allow partial reception across interruptions. Other phase 2 ideas below remain proposals.
 
-To test against an actual recent journal, save the exact unquoted J row as build/scan.txt. Run `lua test_link.lua build/bags.bin build/bars.bin build/scan`, then `dotnet build/edge-release/GoblinGPT.dll --test-market build/scan` after publishing to build/edge-release. This compares every grouped offer with the original and exercises a temporary history database.
+To test against an actual recent journal, save the exact unquoted J row as build/scan.txt. Run `lua test_link.lua build/bags.bin build/bars.bin build/scan build/owned.bin
+dotnet build/edge-release/GoblinGPT.dll --test-owned build/owned.bin`, then `dotnet build/edge-release/GoblinGPT.dll --test-market build/scan` after publishing to build/edge-release. This compares every grouped offer with the original and exercises a temporary history database.
 
 ## Phase 2 — market data
 

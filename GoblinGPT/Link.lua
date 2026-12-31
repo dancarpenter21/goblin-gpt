@@ -135,13 +135,17 @@ local function resize()
     end
     bar:Show()
 end
+local function defaultBar(i)
+    if i==2 then return {edge=4,pos=1,length=5} end -- Auctions: left edge, top, full length
+    return {edge=1,pos=1,length=1} -- Inventory: top edge, left, compact
+end
 function addon.linkLayout(saved)
     layout=type(saved)=="table" and saved or {}
     layout[3]={edge=3,pos=1,length=5}
     for i=1,2 do
         local v=layout[i]
         if type(v)~="table" or not edges[v.edge] or (v.pos~=1 and v.pos~=2 and v.pos~=3) then
-            layout[i]={edge=1,pos=1}
+            layout[i]=defaultBar(i)
         end
         if not labels[layout[i].length] then layout[i].length=1 end
     end
@@ -254,6 +258,61 @@ local function queue(kind,data)
 end
 local function identity()
     return text(UnitName("player"))..text(GetRealmName())
+end
+-- Kind 6 is a complete owned snapshot. Cache only this session's verified
+-- results. Keep the capture time and sequence unchanged on manual replay.
+local savedOwned,ownedSeq,owned,pendingOwned={},0,nil,{}
+local function scheduleOwned(snapshot)
+    pendingOwned[snapshot.house]=snapshot
+end
+function addon.sendAuctions(house,rows)
+    if not addon.linkEnabled or (house~="Faction" and house~="Neutral") or #rows>20000 then return end
+    local at=time()
+    ownedSeq=ownedSeq+1
+    local parts={identity(),text(house),number(at),number(ownedSeq),number(#rows)}
+    for _,r in ipairs(rows) do
+        for i=1,8 do
+            if i~=4 and r[i] and (r[i]<0 or r[i]~=floor(r[i]) or r[i]>9007199254740990) then return end
+        end
+        parts[#parts+1]=number(r[1])..number(r[2])..number(r[3])..text(r[4])..
+            number((r[5] or -1)+1)..number(r[6])..number((r[7] or -1)+1)..number((r[8] or -1)+1)
+    end
+    local data=table.concat(parts)
+    if #data>1048576 then return end
+    local snapshot={house=house,at=at,data=data,header="GL1"..char(6)..checksum(data)..word(#data)}
+    savedOwned[house],savedOwned.latest=snapshot,snapshot
+    scheduleOwned(snapshot)
+    return true
+end
+function addon.replayAuctions(house)
+    local snapshot=savedOwned[house=="Unknown" and "latest" or house]
+    if not snapshot then return "No complete owned list yet. Open your auctions at the AH." end
+    scheduleOwned(snapshot)
+    return "Replaying "..snapshot.house.." auctions captured "..(time()-snapshot.at).." seconds ago."
+end
+local function updateOwned()
+    if deadline then return end
+    if owned and owned.index>=owned.pages then
+        if owned.pass==2 then probes[1].frame:Hide(); owned=nil
+        else owned.pass,owned.index=2,0 end
+    end
+    if not owned then
+        local house,snapshot=next(pendingOwned)
+        if not house then return end
+        pendingOwned[house]=nil
+        if not probes[1] then prepareBars() end
+        owned={snapshot=snapshot,index=0,pages=math.ceil(#snapshot.data/78),pass=1,start=GetTime()}
+    end
+    local p,s=probes[1],owned.snapshot
+    for slot=0,p.frame.parts-1 do
+        local i=math.min(owned.index+slot,owned.pages-1)
+        local part=s.data:sub(i*78+1,i*78+78)
+        local body=s.header..char(i%256,floor(i/256))..part..string.rep(char(0),78-#part)
+        local offset=owned.pass==2 and floor(p.frame.parts/2) or 0
+        paintPart(p.frame,p.cells,p.previous,(slot+offset)%p.frame.parts,body)
+    end
+    p.frame:Show()
+    if GetTime()-owned.start>=2 then owned.index=owned.index+p.frame.parts end
 end
 -- A market packet contains a character, scan key and price-sorted groups.
 -- Spread packing work across frames so a full AH does not stall rendering.
@@ -394,6 +453,7 @@ local tick,elapsed,age=0,0,10
 local rotation={1,2,1,3,2,3}
 function addon.setLinkEnabled(enabled)
     stopProbe()
+    owned,pendingOwned=nil,{}
     endMarket()
     addon.linkEnabled=enabled
     streams,sets={},{}
@@ -415,7 +475,7 @@ bar:SetScript("OnUpdate",function(_,dt)
     elapsed=elapsed+dt
     if elapsed<0.08 then return end
     elapsed=0
-    if deadline then paintProbe() end
+    if deadline then paintProbe() else updateOwned() end
     if not streams[1] then return end
     if age>=10 then names(); age=0 end
     tick=tick%#rotation+1
@@ -429,12 +489,13 @@ bar:SetScript("OnUpdate",function(_,dt)
         if stream and (not stream.due or now>=stream.due) then kind=candidate end
     end
     -- Hold one valid bag page between bursts. Repaint only on a change or retry.
-    if not kind and holding and previous.market==(market~=nil) then return end
-    previous.market=market~=nil
+    local flags=(market and 128 or 0)+(owned and not deadline and 64 or 0)
+    if not kind and holding and previous.flags==flags then return end
+    previous.flags=flags
     holding=not kind
     kind=kind or 1
     local s=streams[kind]
-    local header=market and ("GL1"..char(kind+128)..s.header:sub(5)) or s.header
+    local header=flags>0 and ("GL1"..char(kind+flags)..s.header:sub(5)) or s.header
     local pages=math.ceil(#s.data/78)
     for slot=0,bar.parts-1 do
         local index=math.min(s.index+slot,pages-1)
@@ -510,7 +571,7 @@ function addon.editLink()
         label("Bottom edge  /  Full width (fixed)",153,140)
         button(16,211,140,"Preview 30s",function() SlashCmdList.GOBLINGPT("link test") end)
         button(163,211,116,"Reset layout",function()
-            for i=1,2 do layout[i]={edge=1,pos=1,length=1} end
+            for i=1,2 do layout[i]=defaultBar(i) end
             refresh()
         end)
         button(286,211,108,"Done",function() f:Hide() end)

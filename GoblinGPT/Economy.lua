@@ -116,18 +116,28 @@ local function mail()
         end
     end
 end
-local function owned()
-    if not AH.GetOwnedAuctionInfo or not AH.GetNumOwnedAuctions then return end
+local function owned(preview)
+    if not AH.GetOwnedAuctionInfo or not AH.GetNumOwnedAuctions then return nil,"Owned auction API unavailable." end
     local house=addon.currentHouse()
     local statuses=Enum and Enum.AuctionStatus or {}
     local full=house~="Unknown" and AH.HasFullOwnedAuctionResults and AH.HasFullOwnedAuctionResults()
-    local seen={}
-    for i=1,AH.GetNumOwnedAuctions() do
+    local reason
+    if house=="Unknown" then reason="Choose /goblin faction or /goblin neutral."
+    elseif not AH.HasFullOwnedAuctionResults then reason="Owned results check unavailable."
+    elseif not full then reason="Waiting for complete AH results." end
+    local seen,rows={},{}
+    local count=AH.GetNumOwnedAuctions()
+    if not count or count<0 then return nil,"Owned count unavailable." end
+    if preview and not full then return nil,reason.." Rows: "..count end
+    for i=1,count do
         local a=AH.GetOwnedAuctionInfo(i)
         local key=a and a.auctionID
         local id=a and a.itemKey and a.itemKey.itemID
-        if key and key>0 and id and a.quantity then
-            seen[key]=true
+        -- A partial sale can split one auction into several owned rows.
+        -- Preserve every row in the preview, but only journal the first as before.
+        local priorItem=seen[key]
+        if key and key>0 and id and id>0 and (not priorItem or priorItem==id) and a.quantity and a.quantity>0 then
+            seen[key]=id
             local state="listing"
             if a.status~=nil then
                 if a.status==statuses.Sold then state="ah-sold"
@@ -138,16 +148,29 @@ local function owned()
             local ask=a.buyoutAmount or a.unitPrice or 0
             local detail="auction="..key.." house="..house.." deposit="..(a.deposit or "?")..
                 " status="..(a.status or "?").." basis="..(a.buyoutAmount and "buyout" or "unit")
+            if full and addon.linkEnabled then
+                rows[i]={key,id,a.quantity,a.status==nil and "ah-unknown" or state,a.buyoutAmount or a.unitPrice,
+                    a.buyoutAmount and 1 or (a.unitPrice and 2 or 0),a.deposit,
+                    a.timeLeftSeconds and math.max(0,math.floor(a.timeLeftSeconds))}
+            end
             local sig=state..":"..a.quantity..":"..ask..":"..detail
             local prev=db.tracked[key]
-            if not prev or prev.sig~=sig or time()-prev.at>=900 then
+            if not preview and not priorItem and (not prev or prev.sig~=sig or time()-prev.at>=900) then
                 record(state,id,a.quantity,ask,detail.." seconds="..(a.timeLeftSeconds or "?"))
                 db.tracked[key]={at=time(),sig=sig,house=house,id=id,open=state=="listing" or state=="ah-unknown"}
                 remember(id)
             end
-        else full=false end
+        else
+            full=false
+            reason=reason or ("Invalid owned row "..i.."/"..count.." (ID "..tostring(key)..", item "..tostring(id)..", quantity "..tostring(a and a.quantity)..", previous item "..tostring(priorItem)..").")
+        end
     end
-    if full then
+    if full and count==AH.GetNumOwnedAuctions() and AH.HasFullOwnedAuctionResults() then
+        local sent=addon.linkEnabled and addon.sendAuctions(house,rows)
+        if preview then
+            if sent then return count end
+            return nil,"Could not encode "..count.." owned rows."
+        end
         for key,row in pairs(db.tracked) do
             if row.house==house and row.open and not seen[key] then
                 record("missing",row.id,0,0,"auction="..key.." house="..house)
@@ -155,7 +178,14 @@ local function owned()
                 row.sig=nil
             end
         end
+        if sent then return count end
     end
+    return nil,reason or "Owned results changed during capture."
+end
+function addon.captureOwned()
+    local ok,count,reason=pcall(owned,true)
+    if not ok then return nil,"Owned read failed: "..tostring(count) end
+    return count,reason
 end
 local function loot()
     local zone=GetRealZoneText() or ""
@@ -248,8 +278,8 @@ local function event(_,e,a,b,c)
             taking=nil
         end
     elseif e=="OWNED_AUCTIONS_UPDATED" then owned()
-    elseif e=="AUCTION_CANCELED" then record("cancel",0,0,0,a)
-    elseif e=="AUCTION_HOUSE_AUCTION_CREATED" then created(a)
+    elseif e=="AUCTION_CANCELED" then record("cancel",0,0,0,a); addon.refreshAfterTrade()
+    elseif e=="AUCTION_HOUSE_AUCTION_CREATED" then created(a); addon.refreshAfterTrade()
     elseif e=="LOOT_OPENED" then loot()
     elseif e=="TRADE_SKILL_ITEM_CRAFTED_RESULT" and type(a)=="table" and a.itemID then
         record("craft",a.itemID,a.quantity or 1,0,a.recipeID or "output")

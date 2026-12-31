@@ -4,11 +4,31 @@ local AH, T = C_AuctionHouse, C_TradeSkillUI
 local db, active, open, house
 local lastAHEvent, lastAHTime
 function addon.currentHouse() return open and house or "Unknown" end
-local function refreshOwned()
-    if open and not active and AH.QueryOwnedAuctions and
-        (not AH.IsThrottledMessageSystemReady or AH.IsThrottledMessageSystemReady()) then
-        pcall(AH.QueryOwnedAuctions,{})
+local visit=0
+local function refreshOwned(attempt)
+    if not open or active or not AH.QueryOwnedAuctions then return end
+    attempt=attempt or 0
+    if AH.IsThrottledMessageSystemReady and not AH.IsThrottledMessageSystemReady() then
+        local current=visit
+        if attempt<6 then C_Timer.After(0.5,function()
+            if current==visit then refreshOwned(attempt+1) end
+        end) end
+        return
     end
+    if AH.RequestMoreOwnedAuctionResults and AH.HasFullOwnedAuctionResults and
+        not AH.HasFullOwnedAuctionResults() and AH.GetNumOwnedAuctions and AH.GetNumOwnedAuctions()>0 then
+        return pcall(AH.RequestMoreOwnedAuctionResults)
+    end
+    return pcall(AH.QueryOwnedAuctions,{})
+end
+local refreshPending=false
+function addon.refreshAfterTrade()
+    if refreshPending or not open or not addon.linkEnabled then return end
+    refreshPending=true
+    C_Timer.After(0.5,function()
+        refreshPending=false
+        if addon.linkEnabled then refreshOwned() end
+    end)
 end
 -- Match localized zone names as well as map IDs. Never infer a house from
 -- the player's faction alone (a neutral auctioneer serves both factions).
@@ -155,6 +175,25 @@ local function markRequest()
     update(open and not active and "Full scan on cooldown." or nil)
 end
 local function say(s) print("|cff8fe488GoblinGPT|r "..s) end
+local function requestOwned()
+    local function report(n)
+        say("Sending "..n.." owned auction "..(n==1 and "row" or "rows").." ("..house..").")
+    end
+    if not open then say(addon.replayAuctions("Unknown")); return end
+    if house=="Unknown" then say("Choose /goblin faction or /goblin neutral first."); return end
+    local count,reason=addon.captureOwned()
+    if count then report(count); return end
+    if active then say("Wait for the current market scan to finish."); return end
+    local current=visit
+    say(reason.." Requesting an update.")
+    refreshOwned()
+    C_Timer.After(4,function()
+        if not open or current~=visit or not addon.linkEnabled then return end
+        local n,why=addon.captureOwned()
+        if n then report(n)
+        else say(why) end
+    end)
+end
 local function clean(s) return (s or ""):gsub("[|%c\\"..string.char(34).."]", " ") end
 local pendingVendor={}
 local function vendor(id,loaded)
@@ -438,6 +477,10 @@ SlashCmdList.GOBLINGPT=function(msg)
                 bags()
                 if bankOpen then captureBank() end
             end
+        elseif mode=="auctions" then
+            if not addon.linkEnabled then say("Use /goblin link on first.")
+            else requestOwned() end
+            return
         elseif mode=="market" then
             local key=open and house or (db.stamp and db.stamp:match("|(%a+)$"))
             if not addon.linkEnabled then say("Use /goblin link on first.")
@@ -457,7 +500,7 @@ SlashCmdList.GOBLINGPT=function(msg)
             say("Testing two extra GoblinLink bars for 30 seconds.")
             return
         elseif mode~="status" then
-            say("/goblin link [on|off|status|layout|test|market|stop]")
+            say("/goblin link [on|off|status|layout|test|auctions|market|stop]")
             return
         end
         say(addon.linkEnabled and "GoblinLink on." or "GoblinLink off.")
@@ -513,7 +556,7 @@ SlashCmdList.GOBLINGPT=function(msg)
         db.recipes,db.learned,db.professions,db.recipeTime={},{},{},nil
         update("Recipes cleared. Reopen professions.")
         say("Recipes cleared. Reopen professions.")
-    else say("/goblin link [on|off|status|layout|test|market|stop] /goblin status • /goblin scan • /goblin sync • /goblin reset") end
+    else say("/goblin link [on|off|status|layout|test|auctions|market|stop] /goblin status • /goblin scan • /goblin sync • /goblin reset") end
 end
 for _,e in ipairs({"PLAYER_LOGIN","PLAYER_ENTERING_WORLD","PLAYER_EQUIPMENT_CHANGED","BAG_UPDATE_DELAYED","PLAYER_MONEY","TRADE_SKILL_SHOW","TRADE_SKILL_LIST_UPDATE",
     "BANKFRAME_OPENED","BANKFRAME_CLOSED","PLAYERBANKSLOTS_CHANGED",
@@ -589,6 +632,7 @@ frame:SetScript("OnEvent",function(_,e,id,success)
         queueInventory(e=="BAG_UPDATE_DELAYED")
     elseif e=="TRADE_SKILL_SHOW" or e=="TRADE_SKILL_LIST_UPDATE" then C_Timer.After(0.3,recipes)
     elseif e=="AUCTION_HOUSE_SHOW" then
+        visit=visit+1
         lastAHEvent,lastAHTime=e,time()
         open=true
         local ok,detected=pcall(detectHouse)

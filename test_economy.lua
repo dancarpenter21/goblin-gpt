@@ -315,6 +315,12 @@ Enum.AuctionStatus={Active=0,Sold=1}
 local owned={{auctionID=90,itemKey={itemID=42},status=0,quantity=5,buyoutAmount=2000,timeLeftSeconds=1200}}
 ah.GetNumOwnedAuctions=function() return #owned end
 ah.GetOwnedAuctionInfo=function(i) return owned[i] end
+local snapshots={}
+local originalSend=addon.sendAuctions
+addon.sendAuctions=function(house,rows)
+    snapshots[#snapshots+1]=rows
+    originalSend(house,rows)
+end
 local full=false
 ah.HasFullOwnedAuctionResults=function() return full end
 send("OWNED_AUCTIONS_UPDATED")
@@ -324,15 +330,44 @@ send("OWNED_AUCTIONS_UPDATED")
 local row=owned[1]
 owned={}
 send("OWNED_AUCTIONS_UPDATED")
-assert(#events==first)
+assert(#events==first and #snapshots==0)
 full=true
 send("OWNED_AUCTIONS_UPDATED")
-assert(events[first+1]:find("|missing|"))
+assert(events[first+1]:find("|missing|") and #snapshots==1 and #snapshots[1]==0)
 row.status=1
 owned={row}
 send("OWNED_AUCTIONS_UPDATED")
 send("OWNED_AUCTIONS_UPDATED")
 assert(#events==first+2 and events[#events]:find("|ah%-sold|"))
+assert(#snapshots==3 and snapshots[3][1][4]=="ah-sold")
+owned={row,{auctionID=90,itemKey={itemID=42},quantity=1,status=1,buyoutAmount=400}}
+send("OWNED_AUCTIONS_UPDATED")
+assert(#snapshots==4 and #snapshots[4]==2 and snapshots[4][2][3]==1 and #events==first+2)
+owned[2].status=0
+send("OWNED_AUCTIONS_UPDATED")
+assert(#snapshots==5 and snapshots[5][2][4]=="listing" and #events==first+2)
+owned[2].itemKey.itemID=43
+send("OWNED_AUCTIONS_UPDATED")
+assert(#snapshots==5)
+addon.sendAuctions=originalSend
+local n,why=addon.captureOwned()
+assert(not n and why:find("previous item 42"))
+owned={row}
+row.timeLeftSeconds=-1
+assert(addon.captureOwned()==1 and #events==first+2)
+local ready=ah.IsThrottledMessageSystemReady
+ah.IsThrottledMessageSystemReady=function() return false end
+full=false
+SlashCmdList.GOBLINGPT("link auctions")
+assert(queries==1)
+ah.IsThrottledMessageSystemReady=function() return true end
+timers[0.5]()
+assert(queries==2)
+full=true
+timers[4]()
+assert(#events==first+2)
+ah.IsThrottledMessageSystemReady=ready
+print("PASS split auctions, conflicting items, manual owned capture and throttled query retry")
 function GetInboxHeaderInfo() return nil,nil,"AH","Auction successful",1910,nil,29 end
 function GetInboxInvoiceInfo() return "seller","Ore","Buyer",2000,2000,10,100,nil,nil,nil,5 end
 send("MAIL_INBOX_UPDATE")
@@ -410,19 +445,23 @@ print("PASS toggle, status, persistence and bag updates while disabled")
 local first=#frames
 SlashCmdList.GOBLINGPT("link layout")
 local editor=frames[first+1]
-assert(GoblinLedger.linkLayout[3].length==5)
+local function checkDefaults(layout)
+    assert(layout[1].edge==1 and layout[1].pos==1 and layout[1].length==1)
+    assert(layout[2].edge==4 and layout[2].pos==1 and layout[2].length==5)
+    assert(layout[3].edge==3 and layout[3].pos==1 and layout[3].length==5)
+end
+checkDefaults(GoblinLedger.linkLayout)
 frames[first+10]:OnClick()
 assert(editor.visible)
 frames[first+2]:OnClick()
 frames[first+5]:OnClick()
 send("PLAYER_LOGIN")
 local layout=GoblinLedger.linkLayout
-assert(layout[2].length==2 and layout[1].edge==2 and layout[2].pos==2)
+assert(layout[2].length==1 and layout[1].edge==2 and layout[2].pos==2)
 assert(layout[3].edge==3 and layout[3].length==5)
 assert(addon.marketClearance():find("bottom 6 pixels",1,true))
 frames[first+7]:OnClick()
-for i=1,2 do assert(layout[i].edge==1 and layout[i].pos==1 and layout[i].length==1) end
-assert(layout[3].edge==3 and layout[3].length==5)
+checkDefaults(layout)
 frames[first+8]:OnClick()
 assert(not editor.visible)
 print("PASS independent layout buttons, reload and reset")

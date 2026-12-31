@@ -10,7 +10,9 @@ static class Program
     {
         try
         {
+            if (args is ["--test-owned",var ownedPath]) { LinkTest.Owned(ownedPath); return 0; }
             if (args is ["--test-market",var marketPath]) return MarketLinkTest.Replay(marketPath);
+            if (args is ["--check-owned"]) return LinkCapture.CheckOwned();
             if (args is ["--check-bars"]) return LinkProbe.Live();
             if (args is ["--test-bars",var fixture]) return LinkProbe.Replay(fixture);
             if (args is ["--check-link"]) return LinkTest.CheckWindow();

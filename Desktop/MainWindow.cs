@@ -167,6 +167,7 @@ public partial class MainWindow : Window
     {
         bool switched = source != SelectedSource;
         source = SelectedSource;
+        RefreshOwned();
         if (switched)
         {
             updating=true;
@@ -286,6 +287,9 @@ public partial class MainWindow : Window
         UpdateMarketProgress(-1);
         if (MarketTransfer.IsVisible) throw new Exception("Market transfer stopped");
         Characters.SelectedIndex=sources.IndexOf(both+"|Neutral")+1;
+        var owned=new OwnedSnapshot(packet.Character,"Faction",Store.Now,2,[new(7,42,1,"listing",300,1,null,null)]);
+        ReceiveOwned(owned);
+        if(OwnedButton.IsVisible) throw new Exception("Personal auctions leaked across houses");
         pendingMarket=new(packet.Character,"Faction",3,Store.Now,2,[(42,1,300,2)]);
         ApplyMarket();
         if(source!=both+"|Neutral" || !ledger.Plan("prices 42").Contains("0g 5s 0c each"))
@@ -295,6 +299,10 @@ public partial class MainWindow : Window
         ApplyMarket();
         if(source!=both+"|Faction" || !ledger.Plan("prices 42").Contains("0g 4s 0c each") || ledger.Gold!=54321)
             throw new Exception("Auto market selection or bag preservation");
+        ReceiveOwned(owned with {Sequence=1,Rows=[]});
+        if(!OwnedButton.IsVisible || SelectedOwned()!=owned) throw new Exception("Older owned list replaced");
+        ReceiveOwned(owned with {Sequence=3,Rows=[]});
+        if(SelectedOwned()?.Rows.Count!=0) throw new Exception("Empty owned list ignored");
     }
     void TogglePin(object sender, RoutedEventArgs e)
     {

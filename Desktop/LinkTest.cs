@@ -22,6 +22,54 @@ internal static class LinkTest
         Console.WriteLine("No complete bag frame received. Keep the strip visible and check the addon.");
         return 1;
     }
+    internal static void Owned(string path)
+    {
+        OwnedSnapshot Replay(string file)
+        {
+            LinkDecoder decoder=new();
+            OwnedSnapshot? result=null;
+            int[] pixels=new int[384*6];
+            byte[] frame=new byte[96];
+            string? bagCharacter=null;
+            bool market=false;
+            foreach(var pair in File.ReadAllBytes(file).Chunk(512).Reverse())
+            for(int lane=0;lane<2;lane++)
+            {
+                for(int j=0;j<256;j++)
+                {
+                    int c=pair[lane*256+j];
+                    pixels[(j/128*3+1)*384+j%128*3+1]=((c&4)<<21)|((c&2)<<14)|((c&1)<<7);
+                }
+                if(!LinkDecoder.ReadFrame(pixels,frame)) throw new Exception("Invalid test frame");
+                if(lane==0)
+                {
+                    if((frame[3]&64)==0 || LinkCapture.Identify(pixels)!=0) throw new Exception("Missing auction flag");
+                    market|=(frame[3]&128)!=0;
+                    if(decoder.Read(pixels) is {Kind:1} bag) bagCharacter=bag.Character;
+                    continue;
+                }
+                pixels[400]^=0xffffff;
+                if(decoder.ReadOwned(pixels)!=null) throw new Exception("Accepted corrupt auction frame");
+                pixels[400]^=0xffffff;
+                result=decoder.ReadOwned(pixels)??result;
+            }
+            if(result==null || bagCharacter!=result.Character || (file==path && !market)) throw new Exception("Incomplete auction or bag transfer");
+            return result;
+        }
+        var first=Replay(path);
+        var repeat=Replay(path+".replay");
+        var empty=Replay(path+".empty");
+        if(first.Character!="Demo · Booty Bay" || first.House!="Faction" || first.Rows.Count!=50 ||
+            first.AuctionCount!=49 || first.Rows[2]!=new OwnedRow(747038304,4603,10,"ah-sold",350,1,null,3399) ||
+            first.Rows[6]!=new OwnedRow(747038304,4603,1,"ah-sold",35,1,null,3400) ||
+            first.Rows[49]!=new OwnedRow(4000000050,42,50,"listing",10000000001,1,0,1200) ||
+            first.Rows[1]!=new OwnedRow(2,43,2,"ah-unknown",null,0,null,null) ||
+            !first.Rows.SequenceEqual(repeat.Rows) || repeat.NewerThan(first) ||
+            empty.Rows.Count!=0 || !empty.NewerThan(first) || first.NewerThan(empty))
+            throw new Exception("Owned snapshot mismatch");
+        Console.WriteLine("PASS owned auctions, concurrent bags, reordered pages, corruption, replay and empty list");
+    }
+
     internal static void Run(string path)
     {
         if(LinkData.Parse(3,[1,65,0]).Character!="A · ") throw new Exception("Empty Forever realm");
