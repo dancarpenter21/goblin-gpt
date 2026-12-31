@@ -49,8 +49,13 @@ sealed partial class Store : IDisposable
         string data = (string)cmd.ExecuteScalar()!;
         string house = House(source);
         data = Regex.Replace(data, @"""D\|(\w+)\|[^""]*""", m => m.Groups[1].Value == house ? m.Value : "");
-        var stamp = Regex.Match(data, @"""M\|\d+\|\d+(?:\|\d+)?(?:\|(\w+))?""");
-        if (stamp.Success && MarketSource(FileSource(source),stamp.Groups[1].Value)==source) return data;
+        var stamp = Regex.Match(data, @"""M\|(?<at>\d+)\|\d+(?:\|(?<seq>\d+))?(?:\|(\w+))?""");
+        if (stamp.Success && MarketSource(FileSource(source),stamp.Groups[1].Value)==source)
+        {
+            using var newer=Command("SELECT 1 FROM scans WHERE source=$0 AND (at>$1 OR (at=$1 AND seq>$2)) LIMIT 1",
+                source,long.Parse(stamp.Groups["at"].Value),stamp.Groups["seq"].Success?long.Parse(stamp.Groups["seq"].Value):0);
+            if(newer.ExecuteScalar()==null) return data;
+        }
 
         // Keep current inventory and professions, replacing only the auction rows.
         var body = new System.Text.StringBuilder(Market.Replace(data,"").TrimEnd()[..^1]);

@@ -99,7 +99,7 @@
    </DockPanel>
    <TextBlock Name="ScanAge" DockPanel.Dock="Top" Margin="1,0,0,9" Foreground="#D9B675"
               FontSize="13" FontWeight="SemiBold" TextWrapping="Wrap"
-              ToolTip="Latest saved scan for this character and auction house. Type /reload in WoW after scanning to sync."/>
+              ToolTip="Latest complete scan for this character and house. Keep both strips visible during transfers. Use /goblin link market to resend."/>
    <StackPanel Name="Tools" Visibility="Collapsed" DockPanel.Dock="Top">
     <DockPanel Margin="0,0,0,8">
      <Button x:Name="Pin" DockPanel.Dock="Right" Content="Pin" Click="TogglePin"/>

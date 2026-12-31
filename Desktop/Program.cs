@@ -10,14 +10,33 @@ static class Program
     {
         try
         {
+            if (args is ["--test-market",var marketPath]) return MarketLinkTest.Replay(marketPath);
+            if (args is ["--check-bars"]) return LinkProbe.Live();
+            if (args is ["--test-bars",var fixture]) return LinkProbe.Replay(fixture);
+            if (args is ["--check-link"]) return LinkTest.CheckWindow();
             if (args.Length > 0 && args[0] == "--test")
             {
                 Test(args.Contains("--live"),args.Contains("--tools")).GetAwaiter().GetResult();
+                if(args.Length==3 && args[1]=="--link") LinkTest.Run(args[2]);
                 if(args.Contains("--research"))
                 {
                     string research=Forever.Search("").GetAwaiter().GetResult();
                     if(!research.Contains("https://us.forums.blizzard.com/en/wow/t/")) throw new Exception(research);
                     Console.WriteLine("PASS Blizzard Forever search with source links");
+                }
+                if(args.Length==3 && args[1]=="--auctions")
+                {
+                    var temp=Directory.CreateTempSubdirectory("GoblinAuctions");
+                    try
+                    {
+                        using var db=new Store(temp.FullName);
+                        string file=args[2];
+                        db.Import(file);
+                        db.Import(file);
+                        var ledger=new Ledger(db.Snapshot(file+"|Faction"));
+                        Console.WriteLine(ledger.Analytics(db,file,false,"auctions","",0));
+                    }
+                    finally { temp.Delete(true); }
                 }
                 if(args.Length==3 && args[1]=="--benchmark") Benchmark(args[2]);
                 if(args.Length==3 && args[1]=="--journal") CheckJournal(args[2]);
@@ -229,7 +248,12 @@ static class Program
             long now=Store.Now;
             File.WriteAllText(both,$$"""
                 GoblinLedger = {
-                "H|1|Trader|Test|{{now}}|7000","B|42|8",
+                "H|1|Trader|Test|{{now}}|7000","B|42|8","N|99|",
+                "E|1|{{now-8}}|posted|42|5|1100|auction=88 house=Faction basis=buyout",
+                "E|2|{{now-7}}|listing|42|5|1100|auction=88 house=Faction",
+                "E|3|{{now-6}}|ah-sold|42|5|1100|auction=88 house=Faction",
+                "E|4|{{now-5}}|sale|42|5|1045|fee=55 deposit=10",
+                "E|5|{{now-4}}|collected|0|0|1055|receipt=4",
                 "J|1|{{now-10}}|2|42,5,1000,2|Faction",
                 "J|2|{{now}}|1|42,5,2000,1|Neutral",
                 "M|{{now}}|1|2|Neutral","A|42|5|2000",
@@ -241,6 +265,19 @@ static class Program
                 db.PriceHistory(neutral,42,false).Contains("0g 2s 0c each"),"latest opposite-house comparison");
             var f=new Ledger(db.Snapshot(faction));
             var n=new Ledger(db.Snapshot(neutral));
+            Check(db.TagAuction(faction,88,"Five ore").StartsWith("Tagged") && !db.Import(both) &&
+                db.TagAuction(faction,88,"Other").Contains("already belongs") && db.Tests(path).Count==0 &&
+                db.TagAuction(path,88,"Other").StartsWith("No matching"),"desktop tags survive reimport and stay character-specific");
+            using(var reader=db.OpenReader())
+            {
+                string trial=f.Analytics(reader,faction,false,"experiments","five ore",0);
+                Check(trial.Contains("test=Five ore") && trial.Contains("1 sold listings (5 units)") &&
+                    trial.Contains("prior scan") && trial.Contains("10 available") && trial.Contains("collected") &&
+                    f.Analytics(reader,faction,false,"auctions","",0).Contains("auction 88") &&
+                    f.Analytics(reader,faction,false,"experiments","Other",0).Contains("0 attempts"),"experiments join scan context, outcomes and receipts");
+            }
+            db.TagAuction(faction,88,"-");
+            Check(db.Tests(faction).Count==0 && db.Entries(faction).Count==5,"untag preserves history");
             Check(db.Sources().Contains(faction) && db.Sources().Contains(neutral) &&
                 db.Series(faction,42,false).Single().Ask==200 && db.Series(neutral,42,false).Single().Ask==400 &&
                 !db.Gaps(faction) && db.Series(both,42,false).Count==0,"house isolation");
@@ -253,6 +290,26 @@ static class Program
                 new(now,"cancelled",42,9,0,""),new(now-61*86400,"expired",42,200,0,"")
             };
             var trader=new Ledger(db.Snapshot(faction),entries:outcomes);
+            var log=new List<Store.Entry> {
+                new(now-100,"posted",0,0,0,"11",1),
+                new(now-90,"listing",42,5,500,"auction=11 house=Faction seconds=300",2),
+                new(now-80,"sale",42,2,190,"fee=10",3),
+                new(now-75,"collected",0,0,200,"receipt=3",4),
+                new(now-70,"missing",42,0,0,"auction=11",5),
+                new(now-60,"listing",42,5,500,"auction=12 house=Faction",6),
+                new(now-50,"sale",42,3,285,"fee=15",7),
+                new(now-40,"cancel",0,0,0,"12",8),
+                new(now-30,"cancelled",42,5,0,"",9),
+                new(now-20,"returned",0,0,0,"receipt=9",10),
+                new(now-10,"listing",42,5,450,"auction=13 house=Faction",11),
+                new(now-1,"ah-sold",42,5,450,"auction=13 house=Faction",12),
+                new(now-61*86400,"sale",42,100,100,"",13)
+            };
+            string report=trader.Auctions(log,42,0);
+            Check(report.Contains("unresolved; possible partial sale") && report.Contains("collected") &&
+                report.Contains("ambiguous") && report.Contains("returned") && report.Contains("possible relist of 12") &&
+                report.Contains("AH sold") && report.Contains("Mail confirms 5 sold units") &&
+                !trader.Auctions(log,99,0).Contains("auction 11"),"auction evidence, partial sales, relists, ambiguous mail and retention");
             var observed=trader.Plan("sellthrough");
             Check(observed.Contains("4 sold, 2 expired") && observed.Contains("9 cancelled") &&
                 trader.LostDeposit(42)==6 && f.LostDeposit(42)==null,"sell-through excludes cancelled and expired history, rounds losses up");
@@ -373,6 +430,22 @@ static class Program
                 !l.Analytics(db,faction,false,"events","recipe",0).Contains("Standard inputs"))
                 throw new Exception("Lua journal import");
             Console.WriteLine("PASS Lua to SQLite with two scans, seven records and recipe costs");
+            string auctions=file+".auctions";
+            if(File.Exists(auctions))
+            {
+                string copy=Path.Combine(temp.FullName,"auction-export");
+                File.Copy(auctions,copy);
+                auctions=copy;
+                db.Import(auctions);
+                db.TagAuction(auctions,90,"Ore five");
+                File.SetLastWriteTimeUtc(auctions,DateTime.UtcNow.AddSeconds(1));
+                db.Import(auctions);
+                string report=new Ledger(db.Snapshot(auctions)).Analytics(db,auctions,false,"experiments","Ore five",0);
+                if(!report.Contains("1 attempts, 5 known listed units") || !report.Contains("1 sold listings (5 units)") ||
+                    !report.Contains("net 0g 19s 0c") || !report.Contains("collected") || !report.Contains("absent"))
+                    throw new Exception(report);
+                Console.WriteLine("PASS tagged Lua auction through SQLite, reimport, sale and pickup");
+            }
         }
         finally { temp.Delete(true); }
     }

@@ -6,6 +6,7 @@ function CreateFrame()
     local f=setmetatable({},{__index=function() return noop end})
     function f:Show() self.visible=true end
     function f:Hide() self.visible=false end
+    function f:IsShown() return self.visible end
     function f:SetEnabled(v) self.enabled=v end
     function f:CreateTexture() return self end
     f.labels={}
@@ -33,8 +34,9 @@ local timers,requests,popups={},0,0
 C_Timer={After=function(delay,fn) timers[delay]=fn end}
 StaticPopup_Hide=noop
 function hooksecurefunc(obj,key,fn)
+    if type(obj)=="string" then obj,key,fn=_G,obj,key end
     local original=obj[key]
-    obj[key]=function() original(); fn() end
+    obj[key]=function(...) original(...); fn(...) end
 end
 SlashCmdList={}
 StaticPopupDialogs={}
@@ -46,9 +48,17 @@ C_AuctionHouse={
     GetReplicateItemInfo=function() return "Ore",nil,5,nil,nil,nil,nil,nil,nil,1000,nil,nil,nil,nil,nil,nil,42 end
 }
 C_TradeSkillUI={}
+TakeInboxMoney=noop
+TakeInboxItem=noop
+C_AuctionHouse.PostItem=noop
+C_Item.GetItemID=function() return 42 end
 assert(loadfile("GoblinGPT/Economy.lua"))("",addon)
-assert(loadfile("GoblinGPT/GoblinGPT.lua"))("",addon)
+assert(loadfile("GoblinGPT/GoblinGPT.lua"))("GoblinGPT",addon)
 assert(loadfile("GoblinGPT/Crates.lua"))
+UIParent={GetHeight=function() return 768 end}
+function GetPhysicalScreenSize() return 1920,1080 end
+assert(loadfile("GoblinGPT/Link.lua"))("",addon)
+local strip=frames[#frames]
 local function send(e)
     frames[1]:OnEvent(e)
     frames[2]:OnEvent(e)
@@ -102,7 +112,7 @@ timers[900]()
 assert(not panel.visible and button.enabled and requests==1)
 scan()
 send("REPLICATE_ITEM_LIST_UPDATE")
-assert(#GoblinLedger.batch==2 and popups==2)
+assert(#GoblinLedger.batch==2 and popups==0)
 clock=clock+900
 scan()
 send("AUCTION_HOUSE_CLOSED")
@@ -177,8 +187,8 @@ send("BANKFRAME_CLOSED")
 bankQty=0
 send("PLAYERBANKSLOTS_CHANGED")
 assert(GoblinLedger.bank[2]=="K|42|8|4")
-if exportFile then
-    local f=assert(io.open(exportFile,"w"))
+local function exportLedger(path)
+    local f=assert(io.open(path,"w"))
     f:write("GoblinLedger = {\n")
     local function write(value)
         if type(value)=="table" then
@@ -191,6 +201,7 @@ if exportFile then
     f:write("}")
     f:close()
 end
+if exportFile then exportLedger(exportFile) end
 send("BANKFRAME_OPENED")
 timers[0.3]()
 assert(#GoblinLedger.bank==1)
@@ -287,3 +298,164 @@ send("TRADE_SKILL_SHOW")
 timers[0.3]()
 assert(GoblinLedger.learned[10]=="L|10|Gloves|Leatherworking|orange")
 print("PASS equipped gear, unequip and recipe context")
+
+local ah=C_AuctionHouse
+ah.CalculateItemDeposit=function() return 10 end
+ah.PostItem({},2,5,nil,2000)
+frames[1]:OnEvent("AUCTION_HOUSE_AUCTION_CREATED",90)
+local events=GoblinLedger.events
+assert(events[#events]:find("|posted|42|5|2000|"))
+send("AUCTION_HOUSE_CLOSED")
+send("AUCTION_HOUSE_SHOW")
+local queries=0
+ah.QueryOwnedAuctions=function() queries=queries+1 end
+timers[1]()
+assert(queries==1)
+Enum.AuctionStatus={Active=0,Sold=1}
+local owned={{auctionID=90,itemKey={itemID=42},status=0,quantity=5,buyoutAmount=2000,timeLeftSeconds=1200}}
+ah.GetNumOwnedAuctions=function() return #owned end
+ah.GetOwnedAuctionInfo=function(i) return owned[i] end
+local full=false
+ah.HasFullOwnedAuctionResults=function() return full end
+send("OWNED_AUCTIONS_UPDATED")
+local first=#events
+assert(events[first]:find("|listing|42|5|2000|"))
+send("OWNED_AUCTIONS_UPDATED")
+local row=owned[1]
+owned={}
+send("OWNED_AUCTIONS_UPDATED")
+assert(#events==first)
+full=true
+send("OWNED_AUCTIONS_UPDATED")
+assert(events[first+1]:find("|missing|"))
+row.status=1
+owned={row}
+send("OWNED_AUCTIONS_UPDATED")
+send("OWNED_AUCTIONS_UPDATED")
+assert(#events==first+2 and events[#events]:find("|ah%-sold|"))
+function GetInboxHeaderInfo() return nil,nil,"AH","Auction successful",1910,nil,29 end
+function GetInboxInvoiceInfo() return "seller","Ore","Buyer",2000,2000,10,100,nil,nil,nil,5 end
+send("MAIL_INBOX_UPDATE")
+local receipt=GoblinLedger.eventSeq
+TakeInboxMoney(1)
+send("MAIL_FAILED")
+send("MAIL_SUCCESS")
+assert(GoblinLedger.eventSeq==receipt)
+send("MAIL_INBOX_UPDATE")
+TakeInboxMoney(1)
+send("MAIL_SUCCESS")
+assert(events[#events]:find("|collected|0|0|1910|receipt="..receipt))
+print("PASS posting terms, full ownership, sale and collection")
+
+if exportFile then exportLedger(exportFile..".auctions") end
+local messages=2
+function GetInboxNumItems() return messages,messages end
+function GetInboxInvoiceInfo() return "seller","Ore","Another",3000,3000,10,150,nil,nil,nil,5 end
+local prior=#events
+send("MAIL_INBOX_UPDATE")
+send("MAIL_INBOX_UPDATE")
+assert(#events==prior+2)
+TakeInboxMoney(1)
+send("MAIL_SUCCESS")
+messages=1
+send("MAIL_INBOX_UPDATE")
+TakeInboxMoney(1)
+send("MAIL_SUCCESS")
+assert(#events==prior+4 and events[prior+3]:find("receipt="..(prior+1)) and events[prior+4]:find("receipt="..(prior+2)))
+print("PASS separate identical invoices and collections")
+
+assert(strip.visible and addon.linkEnabled)
+local reads=0
+local readSlot=C_Container.GetContainerItemInfo
+C_Container.GetContainerItemInfo=function(bag,slot)
+    assert(bag==0,"Read a bank slot after closing the bank")
+    reads=reads+1
+    return {itemID=42,stackCount=7}
+end
+send("BANKFRAME_OPENED")
+send("BAG_CONTAINER_UPDATE")
+local pending=assert(timers[0])
+send("BAG_UPDATE_DELAYED")
+send("PLAYER_MONEY")
+send("BANKFRAME_CLOSED")
+assert(reads==0 and timers[0]==pending)
+pending()
+assert(reads==1 and GoblinLedger.bags[1]=="B|42|7")
+C_Container.GetContainerItemInfo=readSlot
+frames[2]:OnEvent("ADDON_ACTION_FORBIDDEN","GoblinGPT","ExampleAction()")
+frames[2]:OnEvent("ADDON_ACTION_BLOCKED","OtherAddon","OtherAction()")
+assert(GoblinLedger.lastBlockedAction:find("ExampleAction() (link on)",1,true))
+print("PASS deferred inventory, closed bank and blocked action attribution")
+SlashCmdList.GOBLINGPT("link off")
+assert(not strip.visible and GoblinLedger.linkOff)
+local enable=button.SetEnabled
+button.SetEnabled=function() error("Bag update changed an auction button") end
+panel:Show()
+send("BAG_UPDATE_DELAYED")
+assert(timers[0]~=pending)
+timers[0]()
+button.SetEnabled=enable
+strip:OnEvent("DISPLAY_SIZE_CHANGED")
+assert(not strip.visible)
+SlashCmdList.GOBLINGPT("link status")
+assert(not strip.visible)
+SlashCmdList.GOBLINGPT("link")
+assert(strip.visible and not GoblinLedger.linkOff)
+SlashCmdList.GOBLINGPT("link")
+send("PLAYER_LOGIN")
+assert(not strip.visible and not addon.linkEnabled)
+SlashCmdList.GOBLINGPT("link on")
+assert(strip.visible and addon.linkEnabled)
+print("PASS toggle, status, persistence and bag updates while disabled")
+local first=#frames
+SlashCmdList.GOBLINGPT("link layout")
+local editor=frames[first+1]
+assert(GoblinLedger.linkLayout[3].length==5)
+frames[first+13]:OnClick()
+assert(editor.visible)
+frames[first+2]:OnClick()
+frames[first+5]:OnClick()
+frames[first+6]:OnClick()
+frames[first+6]:OnClick()
+send("PLAYER_LOGIN")
+local layout=GoblinLedger.linkLayout
+assert(layout[3].length==1)
+assert(layout[1].edge==2 and layout[2].pos==2 and layout[3].edge==3)
+frames[first+9]:OnClick()
+for i=1,3 do assert(layout[i].edge==1 and layout[i].pos==1) end
+frames[first+10]:OnClick()
+assert(not editor.visible)
+print("PASS independent layout buttons, reload and reset")
+panel:Hide()
+GoblinLedger.lastBlockedAction="ADDON_ACTION_FORBIDDEN SetPreferredGamepadInteractTarget() (link on)"
+send("PLAYER_LOGIN")
+clock=clock+901
+send("AUCTION_HOUSE_SHOW")
+assert(GoblinLedger.manualAHPanel and not panel.visible)
+scan()
+assert(addon.scanning() and not panel.visible)
+send("AUCTION_HOUSE_CLOSED")
+SlashCmdList.GOBLINGPT("sync")
+assert(popups==0)
+SlashCmdList.GOBLINGPT("status")
+send("AUCTION_HOUSE_SHOW")
+send("AUCTION_HOUSE_CLOSED")
+assert(panel.visible)
+frames[2]:OnEvent("ADDON_ACTION_FORBIDDEN","GoblinGPT","SetPreferredGamepadInteractTarget()")
+assert(GoblinLedger.lastBlockedAction:find("AUCTION_HOUSE_CLOSED +0s panel shown",1,true))
+Enum.TooltipDataType={Item=1}
+TooltipDataProcessor={AddTooltipPostCall=noop}
+local link,refreshes=nil,0
+GameTooltip={IsShown=function() return true end,GetItem=function() return "Test",link end,
+    RefreshData=function() refreshes=refreshes+1 end}
+wipe=function(t) for k in pairs(t) do t[k]=nil end end
+assert(loadfile("GoblinGPT/Crates.lua"))("",addon)
+local crates=frames[#frames]
+crates:OnEvent("AUCTION_HOUSE_CLOSED")
+link="item:42"
+crates:OnEvent("AUCTION_HOUSE_CLOSED")
+assert(refreshes==0)
+addon.bundles[42]={}
+crates:OnEvent("AUCTION_HOUSE_CLOSED")
+assert(refreshes==1)
+print("PASS gamepad warning fallback, manual AH panel, and crate-only tooltip refresh")

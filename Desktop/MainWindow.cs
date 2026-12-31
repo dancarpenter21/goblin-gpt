@@ -69,7 +69,11 @@ public partial class MainWindow : Window
                 }
                 LoadSnapshot();
             } };
-        if (preview == null) Loaded += Connect;
+        if (preview == null)
+        {
+            Loaded += Connect;
+            _ = Task.Run(() => ReadLink(stopLink.Token));
+        }
         else { Auth.Content = "ChatGPT ✓"; Note.Text = Disclaimer; }
         timer.Tick += (_, _) => Refresh();
         timer.Start();
@@ -86,6 +90,7 @@ public partial class MainWindow : Window
         Closed += (_, _) =>
         {
             closed = true;
+            stopLink.Cancel();
             timer.Stop();
             scanClock.Stop();
             workTimer.Stop();
@@ -96,12 +101,20 @@ public partial class MainWindow : Window
     }
 
     void Change(object sender, FileSystemEventArgs e) => Dispatcher.InvokeAsync(Refresh);
+    void PopulateCharacters(string desired)
+    {
+        Characters.ItemsSource = sources.Select(s => s == "demo" ? "Demo · sample prices" :
+            $"{Store.House(s)} · {Directory.GetParent(Store.FileSource(s))!.Parent!.Name} · {Directory.GetParent(Store.FileSource(s))!.Parent!.Parent!.Name}").Prepend("Auto · last synced").ToList();
+        Characters.SelectedIndex = sources.IndexOf(desired) + 1;
+    }
     void Refresh()
     {
         if (busy || closed) return;
+        ApplyMarket();
         bool wasPlaying=playing;
         playing=simulatedGame??Running();
         if(playing) browsing="";
+        else liveSource=null;
         bool expired=false;
         if(Store.Now>=nextMaintenance) { expired=db.Expire(); nextMaintenance=Store.Now+60; }
         HashSet<string> changed = [];
@@ -122,9 +135,8 @@ public partial class MainWindow : Window
             updating = true;
             string desired=browsing!=""?browsing:gameplay;
             sources = db.Sources();
-            Characters.ItemsSource = sources.Select(s => s == "demo" ? "Demo · sample prices" :
-                $"{Store.House(s)} · {Directory.GetParent(Store.FileSource(s))!.Parent!.Name} · {Directory.GetParent(Store.FileSource(s))!.Parent!.Parent!.Name}").Prepend("Auto · last synced").ToList();
-            Characters.SelectedIndex = sources.IndexOf(desired) + 1;
+            if(changed.Count>0 || !sources.Contains(liveSource??"")) liveSource=null;
+            PopulateCharacters(desired);
             updating = false;
             if (source != SelectedSource || changed.Contains(Store.FileSource(source)) || expired) LoadSnapshot();
             if(expired) SelectChat(db.Chats(source).Any(x=>x.Id==selected)?selected:null);
@@ -135,9 +147,10 @@ public partial class MainWindow : Window
         UpdateStatus();
     }
     string FeeKey => Store.House(source)=="Unknown" ? "fee" : "fee-"+Store.House(source);
-    string SelectedSource => sources[Math.Max(0, Characters.SelectedIndex - 1)];
+    string SelectedSource => Characters.SelectedIndex==0 && liveSource!=null ? liveSource : sources[Math.Max(0, Characters.SelectedIndex - 1)];
     void UpdateScanAge() => ScanAge.Text = source == "demo" ? "Demo · No saved AH scan" :
-        Store.House(source) + " · " + Ledger.ScanAge(ledger.ScanTime, Store.Now);
+        Store.House(source) + " · " + Ledger.ScanAge(ledger.ScanTime, Store.Now) + (adjusted ? " · Adjusted" : LinkStatus) +
+        (marketPercent is >=0 and <100 ? $" \u00b7 Market {marketPercent}%" : "");
     string CharacterLabel => source == "demo" ? "Demo · sample prices" : ledger.Character + " · " + Store.House(source);
     void UpdateStatus() => Status.Text = (source == "demo" ? "" :
         (Characters.SelectedIndex == 0 ? "Last synced · " : "Selected · ") + CharacterLabel + "\n") +
@@ -158,12 +171,16 @@ public partial class MainWindow : Window
         Ledger snapshot=null!;
         ledger = snapshot = new Ledger(db.Snapshot(source), unit, Fees.SelectedIndex == 0 ? 5 : 15, db.Entries(owner))
         {
+            TagExperiment = (id,label) => Dispatcher.Invoke(() => db.TagAuction(owner,id,label)),
             PriceHistory = id => Dispatcher.Invoke(() => db.PriceHistory(owner, id, unit)),
             Analyze = (action,term,offset,patch) => {
                 using var read=db.OpenReader();
                 return snapshot.Analytics(read,owner,unit,action,term,offset,patch);
             }
         };
+        if(switched) lastLink=0;
+        foreach(var data in latest)
+            if(data!=null) ledger.ApplyLink(data);
         adjusted = false;
         UpdateScanAge();
         UpdateStatus();
@@ -241,6 +258,26 @@ public partial class MainWindow : Window
         Characters.SelectedIndex=sources.IndexOf(both+"|Neutral")+1;
         if (Fees.SelectedIndex!=0 || !ledger.Plan("prices 42").Contains("0g 5s 0c each"))
             throw new Exception("Independent sale cuts");
+        var packet=new LinkData(1,"Alice · realm",Store.Now+1,54321,[new(0,1,42,17,false)],[]);
+        ReceiveLink(packet with {Character="Bob · Booty Bay"});
+        if(!CharacterLabel.StartsWith("Alice ")) throw new Exception("Pinned strip selection");
+        ReceiveLink(packet);
+        if(ledger.Gold!=54321 || ledger.Bags[42]!=17 || !ScanAge.Text.Contains("Live bags"))
+            throw new Exception("Live bag update");
+        Characters.SelectedIndex=0;
+        ReceiveLink(packet with {Character="Bob · Booty Bay"});
+        if(!CharacterLabel.StartsWith("Alice ")) throw new Exception("Mismatched realm");
+        if(FindLiveSource("Alice · realm")==null) throw new Exception("Live source lookup");
+        Characters.SelectedIndex=sources.IndexOf(both+"|Neutral")+1;
+        pendingMarket=new(packet.Character,"Faction",3,Store.Now,2,[(42,1,300,2)]);
+        ApplyMarket();
+        if(source!=both+"|Neutral" || !ledger.Plan("prices 42").Contains("0g 5s 0c each"))
+            throw new Exception("A live scan redirected a pinned house");
+        Characters.SelectedIndex=0;
+        pendingMarket=new(packet.Character,"Faction",4,Store.Now+1,3,[(42,1,400,3)]);
+        ApplyMarket();
+        if(source!=both+"|Faction" || !ledger.Plan("prices 42").Contains("0g 4s 0c each") || ledger.Gold!=54321)
+            throw new Exception("Auto market selection or bag preservation");
     }
     void TogglePin(object sender, RoutedEventArgs e)
     {
@@ -373,6 +410,21 @@ public partial class MainWindow : Window
         string q = Question.Text.Trim();
         var bitmap = Thumbnail.Source as System.Windows.Media.Imaging.BitmapSource;
         if (busy || current?.Archived == true || (q == "" && bitmap == null)) return;
+        if(bitmap==null && (q=="/experiment" || q.StartsWith("/experiment ",StringComparison.OrdinalIgnoreCase)))
+        {
+            var parts=q.Split(' ',3,StringSplitOptions.RemoveEmptyEntries);
+            if(parts.Length==1 || parts.Length==3 && parts[1].StartsWith('#') && long.TryParse(parts[1][1..],out _))
+            {
+                long chat=EnsureChat(q);
+                Question.Clear();
+                Append(chat,"You",q);
+                string result=parts.Length==1
+                    ? "Describe a listing, e.g. /experiment I posted 5 Tin Ore at 2g total. Or use /experiment #AUCTION_ID NAME. Use - as the name to remove a tag.\n"+ledger.Analytics(db,source,Units.SelectedIndex==1,"experiments","",0)
+                    : db.TagAuction(source,long.Parse(parts[1][1..]),parts[2]);
+                Append(chat,"GoblinGPT",result);
+                return;
+            }
+        }
         if (!online) { Connect(sender, e); return; }
         if (q == "") q = "What can you tell me about this image?";
         ShowImage(null);

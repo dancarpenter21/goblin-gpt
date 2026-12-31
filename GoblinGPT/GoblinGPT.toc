@@ -8,5 +8,6 @@
 ## SavedVariablesPerCharacter: GoblinLedger
 Bundles.lua
 Economy.lua
+Link.lua
 GoblinGPT.lua
 Crates.lua

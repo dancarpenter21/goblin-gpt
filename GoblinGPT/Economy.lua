@@ -11,10 +11,13 @@ function addon.startLedger(data,sanitize,cache)
     db,clean,remember=data,sanitize,cache
     db.events=db.events or {}
     db.invoices=db.invoices or {}
-    db.owned=db.owned or {}
+    db.owned=nil -- replaced by tracked observations
+    db.tracked=db.tracked or {}
+    db.receipts=db.receipts or {}
     local cutoff=time()-60*86400
-    for key,stamp in pairs(db.invoices) do if stamp<cutoff then db.invoices[key]=nil end end
-    for key,stamp in pairs(db.owned) do if stamp<cutoff then db.owned[key]=nil end end
+    for key,stamp in pairs(db.invoices) do if stamp<cutoff then db.invoices[key]=nil; db.receipts[key]=nil end end
+    for key,row in pairs(db.tracked) do if row.at<cutoff then db.tracked[key]=nil end end
+    for key in pairs(db.receipts) do if not db.invoices[key] then db.receipts[key]=nil end end
     local kept={}
     for _,v in ipairs(db.events) do
         if tonumber(v:match("^E|%d+|(%d+)"))>=cutoff then kept[#kept+1]=v end
@@ -44,7 +47,15 @@ end
 
 -- Inbox indices change on collection. Use invoice facts and occurrence number,
 -- never the index, read flag or remaining attached money as the receipt ID.
+local inbox,taking={}
+local function stageTake(i,kind)
+    local row=inbox[i]
+    taking=row and row.kind==kind and row or nil
+end
+if TakeInboxMoney then hooksecurefunc("TakeInboxMoney",function(i) stageTake(i,"sale") end) end
+if TakeInboxItem then hooksecurefunc("TakeInboxItem",function(i) stageTake(i,"return") end) end
 local function mail()
+    inbox={}
     if not GetInboxInvoiceInfo then return end
     local seen,present={},{}
     local loaded,total=GetInboxNumItems()
@@ -71,6 +82,10 @@ local function mail()
                 record(sale and "sale" or "purchase",id,qty,sale and (gross-fee) or -gross,
                     name.." fee="..(fee or 0).." deposit="..(deposit or 0))
                 db.invoices[key]=time()
+                db.receipts[key]=db.eventSeq
+            end
+            if kind=="seller" and money and money>0 and db.receipts[key] then
+                inbox[i]={kind="sale",seq=db.receipts[key],money=money,key=key}
             end
         elseif subject and days and not kind then
             local key=table.concat({sender or "",subject,math.floor((time()+days*86400)/3600)},":")
@@ -88,25 +103,57 @@ local function mail()
                 if reason=="mail-seen" or (id and count and count>0) then
                     record(reason,id,count,money,"observed inbox")
                     db.invoices[key]=time()
+                    if reason~="mail-seen" then db.receipts[key]=db.eventSeq end
                 end
             end
+            if db.receipts[key] then inbox[i]={kind="return",seq=db.receipts[key],key=key} end
         elseif not subject then complete=false end
     end
     -- Allow a later transaction with identical terms once collection is observed.
     if complete then
         for key in pairs(db.invoices) do
-            if not present[key] then db.invoices[key]=nil end
+            if not present[key] then db.invoices[key]=nil; db.receipts[key]=nil end
         end
     end
 end
 local function owned()
     if not AH.GetOwnedAuctionInfo or not AH.GetNumOwnedAuctions then return end
+    local house=addon.currentHouse()
+    local statuses=Enum and Enum.AuctionStatus or {}
+    local full=house~="Unknown" and AH.HasFullOwnedAuctionResults and AH.HasFullOwnedAuctionResults()
+    local seen={}
     for i=1,AH.GetNumOwnedAuctions() do
         local a=AH.GetOwnedAuctionInfo(i)
-        if a and a.auctionID and a.itemKey and not db.owned[a.auctionID] then
-            record("listing",a.itemKey.itemID,a.quantity,a.buyoutAmount or a.unitPrice,
-                "auction="..a.auctionID.." deposit="..(a.deposit or "?"))
-            db.owned[a.auctionID]=time()
+        local key=a and a.auctionID
+        local id=a and a.itemKey and a.itemKey.itemID
+        if key and key>0 and id and a.quantity then
+            seen[key]=true
+            local state="listing"
+            if a.status~=nil then
+                if a.status==statuses.Sold then state="ah-sold"
+                elseif a.status==statuses.Expired then state="ah-expired"
+                elseif a.status==statuses.Canceled or a.status==statuses.Cancelled then state="ah-cancelled"
+                elseif a.status~=statuses.Active then state="ah-unknown" end
+            end
+            local ask=a.buyoutAmount or a.unitPrice or 0
+            local detail="auction="..key.." house="..house.." deposit="..(a.deposit or "?")..
+                " status="..(a.status or "?").." basis="..(a.buyoutAmount and "buyout" or "unit")
+            local sig=state..":"..a.quantity..":"..ask..":"..detail
+            local prev=db.tracked[key]
+            if not prev or prev.sig~=sig or time()-prev.at>=900 then
+                record(state,id,a.quantity,ask,detail.." seconds="..(a.timeLeftSeconds or "?"))
+                db.tracked[key]={at=time(),sig=sig,house=house,id=id,open=state=="listing" or state=="ah-unknown"}
+                remember(id)
+            end
+        else full=false end
+    end
+    if full then
+        for key,row in pairs(db.tracked) do
+            if row.house==house and row.open and not seen[key] then
+                record("missing",row.id,0,0,"auction="..key.." house="..house)
+                row.open=false
+                row.sig=nil
+            end
         end
     end
 end
@@ -143,13 +190,66 @@ local function stageMail()
         end
     end
 end
+-- A post call is only an attempt. Attach terms to a subsequent creation
+-- signal if exactly one recent request is pending at the same house.
+local post
+local function stagePost(loc,duration,n,price,basis,bid)
+    local ambiguous=post and time()-post.at<10
+    post=nil
+    local id=C_Item.GetItemID(loc)
+    if not id then return end
+    local deposit
+    if basis=="unit" and AH.CalculateCommodityDeposit then
+        deposit=AH.CalculateCommodityDeposit(id,duration,n)
+    elseif basis=="buyout" and AH.CalculateItemDeposit then
+        deposit=AH.CalculateItemDeposit(loc,duration,n)
+    end
+    post={at=time(),house=addon.currentHouse(),id=id,n=n,price=price,ambiguous=ambiguous,
+        detail=" basis="..basis.." durationIndex="..duration.." deposit="..(deposit or "?").." bid="..(bid or "?")}
+end
+if AH.PostItem then
+    hooksecurefunc(AH,"PostItem",function(loc,d,n,bid,buy) pcall(stagePost,loc,d,n,buy,"buyout",bid) end)
+end
+if AH.PostCommodity then
+    hooksecurefunc(AH,"PostCommodity",function(loc,d,n,price) pcall(stagePost,loc,d,n,price,"unit") end)
+end
+local function created(key)
+    local house=addon.currentHouse()
+    local detail="auction="..(key or 0).." house="..house
+    local row=post
+    post=nil
+    if row and (row.ambiguous or time()-row.at>=10 or row.house~=house) then row=nil end
+    if row then
+        record("posted",row.id,row.n,row.price,detail..row.detail)
+        remember(row.id)
+    else record("posted",0,0,0,detail) end
+    if key and key>0 and not db.tracked[key] then
+        db.tracked[key]={at=time(),house=house,id=row and row.id or 0,open=true}
+    end
+end
 local function event(_,e,a,b,c)
     if not db then return end
     if e=="MAIL_INBOX_UPDATE" then mail()
-    elseif e=="MAIL_SUCCESS" then tag("mail",5)
+    elseif e=="MAIL_SUCCESS" then
+        tag("mail",5)
+        if taking then
+            record(taking.kind=="sale" and "collected" or "returned",0,0,taking.money,"receipt="..taking.seq)
+            -- Identical invoices are numbered in inbox order. Compact the
+            -- remaining receipt references when the earlier copy is taken.
+            local prefix,index=taking.key:match("^(.*:)(%d+)$")
+            index=tonumber(index)
+            if db.receipts[taking.key]==taking.seq then
+                while db.receipts[prefix..(index+1)] do
+                    db.receipts[prefix..index]=db.receipts[prefix..(index+1)]
+                    index=index+1
+                end
+                db.receipts[prefix..index]=nil
+            end
+            taking=nil
+        end
     elseif e=="OWNED_AUCTIONS_UPDATED" then owned()
     elseif e=="AUCTION_CANCELED" then record("cancel",0,0,0,a)
-    elseif e=="AUCTION_HOUSE_AUCTION_CREATED" then record("posted",0,0,0,a)
+    elseif e=="AUCTION_HOUSE_AUCTION_CREATED" then created(a)
     elseif e=="LOOT_OPENED" then loot()
     elseif e=="TRADE_SKILL_ITEM_CRAFTED_RESULT" and type(a)=="table" and a.itemID then
         record("craft",a.itemID,a.quantity or 1,0,a.recipeID or "output")
@@ -173,12 +273,12 @@ local function event(_,e,a,b,c)
             for _,v in ipairs(pending.items) do record("mail-item",v[1],-v[2]) end
         end
         pending=nil
-    elseif e=="MAIL_FAILED" or e=="MAIL_CLOSED" then pending=nil; untilTime=time()+1
+    elseif e=="MAIL_FAILED" or e=="MAIL_CLOSED" then pending=nil; taking=nil; inbox={}; untilTime=time()+1
     elseif e=="TRADE_ACCEPT_UPDATE" and a==1 and b==1 then tag("trade",4)
     elseif e=="MERCHANT_SHOW" then tag("vendor",3600)
     elseif e=="MAIL_SHOW" then tag("mail",3600)
     elseif e=="AUCTION_HOUSE_SHOW" then tag("auction",3600)
-    elseif e:find("CLOSED") then untilTime=time()+1 end
+    elseif e:find("CLOSED") then post=nil; untilTime=time()+1 end
 end
 for _,e in ipairs({"MAIL_FAILED","MAIL_SEND_INFO_UPDATE","SEND_MAIL_MONEY_CHANGED","MAIL_SUCCESS","CHAT_MSG_LOOT","MAIL_INBOX_UPDATE","MAIL_SHOW","MAIL_CLOSED","MAIL_SEND_SUCCESS","OWNED_AUCTIONS_UPDATED",
     "AUCTION_CANCELED","AUCTION_HOUSE_AUCTION_CREATED","LOOT_OPENED","TRADE_SKILL_ITEM_CRAFTED_RESULT",

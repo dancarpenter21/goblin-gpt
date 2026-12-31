@@ -1,7 +1,7 @@
 local _, addon = ...
 -- Adapted from Crationeer. See Crationeer-LICENSE.txt.
 if C_AddOns and C_AddOns.IsAddOnLoaded("Crationeer") then
-    addon.crateLog = function() print("Crationeer is providing live quotes. Use /crationeerlog.") end
+    addon.crateStatus = function() print("Crationeer is providing live quotes.") end
     return
 end
 local ah = C_AuctionHouse
@@ -10,29 +10,24 @@ local session, active
 local queue, quotes = {}, {}
 
 function addon.crateBusy() return session and (active or #queue>0) end
-local history = {}
-local function trace(message)
-    if #history >= 80 then table.remove(history, 1) end
-    history[#history + 1] = ("%.1fs %s"):format(GetTime() - session, message)
+
+function addon.crateStatus()
+    local pending = #queue + (active and 1 or 0)
+    print("GoblinGPT crates: " .. (session and (pending .. " pending lookups") or "Open the AH for live quotes"))
 end
 
-function addon.crateLog()
-    print("GoblinGPT crates: " .. (session and "Current AH visit" or "Open the AH to record a lookup"))
-    for _, entry in ipairs(history) do print(entry) end
+-- A quote can arrive after the mouse has moved back to the auctioneer.
+-- Never rebuild a unit or interaction tooltip from an addon callback.
+local function refreshCrate()
+    if not GameTooltip:IsShown() or not GameTooltip.RefreshData then return end
+    local _,link=GameTooltip:GetItem()
+    local id=link and tonumber(link:match("item:(%d+)"))
+    if id and addon.bundles[id] then GameTooltip:RefreshData() end
 end
-
-local function describeKey(key)
-    if type(key) ~= "table" then return tostring(key) end
-    return ("%s (level %s, suffix %s)"):format(tostring(key.itemID), tostring(key.itemLevel), tostring(key.itemSuffix))
-end
-
 local function finish(label)
-    trace(active.bundle[3] .. " -> " .. (type(label) == "table" and "Prices loaded" or label))
     quotes[active.bundle] = label
     active = nil
-    if GameTooltip:IsShown() and GameTooltip.RefreshData then
-        GameTooltip:RefreshData()
-    end
+    refreshCrate()
 end
 
 local function quote(job, commodity)
@@ -89,11 +84,9 @@ frame:SetScript("OnUpdate", function()
     if not active then
         local bundle = table.remove(queue, 1)
         if not bundle then return end
-        trace(("Looking up %s, item ID %d, need %d"):format(bundle[3], bundle[1], bundle[2]))
         active = { bundle = bundle, key = ah.MakeItemKey(bundle[1]), deadline = now + 20, request = "search" }
     end
     if now >= active.deadline then
-        trace(active.request and ("Timed out waiting to send " .. active.request) or "Timed out waiting for matching AH results")
         finish("Price unavailable")
         return
     end
@@ -101,7 +94,6 @@ frame:SetScript("OnUpdate", function()
     local request = active.request
     active.request = nil
     nextSend = now + 0.65
-    trace("Sending " .. request .. " for " .. describeKey(active.key))
     active.deadline = now + 20
     if request == "search" then
         ah.SendSearchQuery(active.key, {}, true)
@@ -115,15 +107,12 @@ end)
 frame:SetScript("OnEvent", function(_, event, key)
     if event == "AUCTION_HOUSE_SHOW" then
         session = GetTime()
-        trace("AH opened")
     elseif event == "AUCTION_HOUSE_CLOSED" then
         session, active = nil, nil
-        wipe(history)
         wipe(queue)
         wipe(quotes)
-        if GameTooltip:IsShown() and GameTooltip.RefreshData then GameTooltip:RefreshData() end
+        refreshCrate()
     elseif active then
-        trace(event .. " key=" .. describeKey(key))
         if active.request == "search" or event == "AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED" then return end
         -- Browse searches also fire NEW_RESULTS_RECEIVED, with no item key.
         if not key then return end
@@ -134,14 +123,12 @@ frame:SetScript("OnEvent", function(_, event, key)
             if key.itemLevel ~= active.key.itemLevel or key.itemSuffix ~= active.key.itemSuffix then return end
             if event == "AUCTION_HOUSE_NEW_RESULTS_RECEIVED" then
                 local info = ah.GetItemKeyInfo(key)
-                if not info then trace("Item key details unavailable"); return end
+                if not info then return end
                 commodity = info.isCommodity
             end
         end
         if (commodity and ah.HasFullCommoditySearchResults(id)) or
             (not commodity and ah.HasFullItemSearchResults(key)) then
-            local rows = commodity and ah.GetNumCommoditySearchResults(id) or ah.GetNumItemSearchResults(key)
-            trace(("Full %s results: %d rows"):format(commodity and "commodity" or "item", rows))
             finish(quote(active, commodity))
         else
             active.request = commodity and "commodity" or "item"

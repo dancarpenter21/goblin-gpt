@@ -2,13 +2,13 @@ namespace GoblinGPT;
 
 sealed partial class Store
 {
-    internal record Entry(long At, string Kind, int Item, long Qty, long Copper, string Detail);
+    internal record Entry(long At, string Kind, int Item, long Qty, long Copper, string Detail, long Seq=0);
     internal List<Entry> Entries(string source)
     {
-        using var q = Command("SELECT at,kind,item,qty,copper,detail FROM events WHERE source=$0 AND at>=$1 ORDER BY at DESC,seq DESC", FileSource(source), Cutoff);
+        using var q = Command("SELECT at,kind,item,qty,copper,detail,seq FROM events WHERE source=$0 AND at>=$1 ORDER BY at DESC,seq DESC", FileSource(source), Cutoff);
         using var r = q.ExecuteReader();
         List<Entry> rows = [];
-        while (r.Read()) rows.Add(new(r.GetInt64(0), r.GetString(1), r.GetInt32(2), r.GetInt64(3), r.GetInt64(4), r.GetString(5)));
+        while (r.Read()) rows.Add(new(r.GetInt64(0), r.GetString(1), r.GetInt32(2), r.GetInt64(3), r.GetInt64(4), r.GetString(5), r.GetInt64(6)));
         return rows;
     }
     internal bool Gaps(string source)
@@ -42,7 +42,7 @@ sealed partial class Ledger
 {
     internal Func<string, string, int, long, string>? Analyze { get; init; }
     internal long ScanTime => scan;
-    internal int Resolve(string term) => int.TryParse(term, out int id) ? id :
+    internal int Resolve(string term) => term.Length==0 ? 0 : int.TryParse(term, out int id) ? id :
         names.FirstOrDefault(x => x.Value.Equals(term, StringComparison.OrdinalIgnoreCase)).Key;
     internal record Signal(int Item, long Fair, long Ceiling, long Quantity, long Spend, long Gain, int Risk, bool Quick, string Text);
     static long Median(IEnumerable<long> values)
@@ -170,6 +170,9 @@ sealed partial class Ledger
     {
         int id = Resolve(term);
         var events = db.Entries(source);
+        if (action=="experiments" || action=="auctions" && (term=="" || id>0))
+            return Auctions(events,action=="experiments"?0:id,offset,action=="experiments"?term:null,db.Tests(source),
+                (house,item,at)=>db.Series(Store.FileSource(source)+"|"+house,item,unit).LastOrDefault(p=>p.At<=at));
         string warning = (db.Gaps(source) ? "Missing scan batches. " : "") + (scan == 0 ? "No current scan. " : Age + " · ");
         if (term != "" && id == 0 && action != "events") return "Specify exact item name or ID. Matches: " +
             string.Join(", ", names.Where(x => x.Value.Contains(term, StringComparison.OrdinalIgnoreCase)).Take(12).Select(x => $"{x.Value} #{x.Key}"));

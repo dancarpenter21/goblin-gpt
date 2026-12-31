@@ -53,6 +53,11 @@ sealed partial class Store
         }
         if ((long)version.ExecuteScalar()! == 1)
             Exec("ALTER TABLE messages ADD COLUMN preview BLOB; PRAGMA user_version=2;");
+        Exec("""
+            CREATE TABLE IF NOT EXISTS auction_tests(
+                source TEXT, auction INTEGER, first_seen INTEGER, label TEXT NOT NULL,
+                PRIMARY KEY(source,auction));
+            """);
         tx.Commit();
     }
     public string Preference(string key)
@@ -72,6 +77,7 @@ sealed partial class Store
             DELETE FROM offers WHERE scan IN (SELECT id FROM scans WHERE at<$0);
             DELETE FROM scans WHERE at<$0;
             DELETE FROM events WHERE at<$0;
+            DELETE FROM auction_tests WHERE first_seen<$0;
             DELETE FROM highlights WHERE chat IN (SELECT chat FROM messages WHERE at<$0);
             UPDATE chats SET title=coalesce((SELECT substr(body,1,80) FROM messages WHERE chat=chats.id AND at>=$0 AND speaker='You' ORDER BY id LIMIT 1),'Conversation')
             WHERE id IN (SELECT chat FROM messages WHERE at<$0);

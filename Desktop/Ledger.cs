@@ -24,7 +24,7 @@ sealed partial class Ledger
     readonly HashSet<int> supported = [];
     readonly Dictionary<int,long> bound = [];
     readonly Dictionary<int,(long Unbound,long Bound)> bank = [];
-    readonly DateTime? bankTime;
+    DateTime? bankTime;
     readonly Dictionary<int,long> vendor = [];
     readonly List<string> professions = [];
     public Func<int,string>? PriceHistory { get; init; }
@@ -44,7 +44,7 @@ sealed partial class Ledger
     string Deposit(int id) => deposits.TryGetValue(id,out var quote)
         ? $" · {house} deposit for one (short/medium/long) {quote}" : " · deposit unknown";
     readonly long scan;
-    readonly DateTime bagTime;
+    DateTime bagTime;
     public string Character { get; } = "";
     public string Label(int id) => names.GetValueOrDefault(id, $"Item #{id}");
     public static string Money(long c) => $"{c / 10000}g {c / 100 % 100}s {c % 100}c";
@@ -172,6 +172,7 @@ sealed partial class Ledger
     {
         item = item.Trim().ToLowerInvariant();
         if (item == "sellthrough") return SellThrough(0,0);
+        if (item == "slots" || item == "bank slots") return SlotReport(item=="slots"?1:2);
         if (item == "status") return Status;
         if (item == "bank" || item.StartsWith("bank "))
         {

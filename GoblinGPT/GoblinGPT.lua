@@ -1,7 +1,15 @@
-local _, addon = ...
+local addonName, addon = ...
 local frame = CreateFrame("Frame")
 local AH, T = C_AuctionHouse, C_TradeSkillUI
 local db, active, open, house
+local lastAHEvent, lastAHTime
+function addon.currentHouse() return open and house or "Unknown" end
+local function refreshOwned()
+    if open and not active and AH.QueryOwnedAuctions and
+        (not AH.IsThrottledMessageSystemReady or AH.IsThrottledMessageSystemReady()) then
+        pcall(AH.QueryOwnedAuctions,{})
+    end
+end
 -- Match localized zone names as well as map IDs. Never infer a house from
 -- the player's faction alone (a neutral auctioneer serves both factions).
 local function detectHouse()
@@ -102,8 +110,7 @@ end
 panel:SetScript("OnUpdate",function()
     if scanStamp and time() ~= lastTick then updateAge() end
 end)
-local function update(message)
-    if message then progress:SetText(message) end
+local function updateSummary()
     local count = 0
     for _ in pairs(db.recipes) do count=count+1 end
     local latestHouse = db.stamp and db.stamp:match("|(%a+)$") or "Unknown"
@@ -119,6 +126,10 @@ local function update(message)
     updateAge()
     local market = scanStamp and listings.." buyouts   /   "..date("%b %d %H:%M", scanStamp) or "AH"
     summary:SetText(#(db.bags or {}).." tradable items   /   "..count.." recipes\n"..selected.." "..market)
+end
+local function update(message)
+    if message then progress:SetText(message) end
+    updateSummary()
     local waiting = coolingDown()
     scanButton:SetEnabled(open and not active and not waiting or false)
     scanButton:SetText(active and "Scanning..." or waiting and date("Ready %H:%M:%S", GoblinGPTNextScan) or "Scan AH")
@@ -160,9 +171,9 @@ local function vendor(id,loaded)
     end
 end
 local function remember(id, name)
-    if not id or db.names[id] then return end
-    name = name or C_Item.GetItemNameByID(id)
-    if name then db.names[id] = "N|"..id.."|"..clean(name)
+    if not id or (db.names[id] and db.names[id]~="N|"..id.."|") then return end
+    if not name or name=="" then name=C_Item.GetItemNameByID(id) end
+    if name and name~="" then db.names[id] = "N|"..id.."|"..clean(name)
     else C_Item.RequestLoadItemDataByID(id) end
 end
 
@@ -198,12 +209,15 @@ end
 
 local bankOpen=false
 local function readBank()
+    local wire=addon.linkEnabled and {ids={}}
     local counts={}
     local function read(bag,first)
         local slots=C_Container.GetContainerNumSlots(bag)
         if not slots or (first and slots<1) then return false end
+        if wire then addon.linkBag(wire,bag,slots) end
         for slot=1,slots do
             local info=C_Container.GetContainerItemInfo(bag,slot)
+            if wire then addon.linkSlot(wire,info) end
             if info then
                 local id=info.itemID
                 if not id or not info.stackCount or info.stackCount<1 then return false end
@@ -234,6 +248,7 @@ local function readBank()
     end
     local rows={"K|"..time()}
     for _,row in pairs(counts) do rows[#rows+1]=table.concat(row,"|") end
+    if wire then addon.linkUpdate(2,wire) end
     return rows
 end
 local function captureBank()
@@ -245,14 +260,21 @@ local function captureBank()
     end
 end
 
-local function bags(capture)
-    equipment()
+local function bags(capture,inventoryOnly)
+    if not inventoryOnly then equipment() end
     local quotes = capture and {}
     if C_Container.GetContainerNumSlots(0) == 0 then return end
     local counts, bound = {}, {}
+    local wire=addon.linkEnabled and {ids={}}
     local function readBag(bag)
-        for slot=1,C_Container.GetContainerNumSlots(bag) do
+        local slots=C_Container.GetContainerNumSlots(bag)
+        if wire then addon.linkBag(wire,bag,slots) end
+        for slot=1,slots do
             local info = C_Container.GetContainerItemInfo(bag,slot)
+            if wire then
+                addon.linkSlot(wire,info)
+                if not info and C_Container.GetContainerItemID and C_Container.GetContainerItemID(bag,slot) then wire.invalid=true end
+            end
             if info and info.itemID then
                 local id = info.itemID
                 if not db.vendor[id] then vendor(id) end
@@ -269,6 +291,9 @@ local function bags(capture)
     for bag=0,NUM_BAG_SLOTS do readBag(bag) end
     local reagentBag = Enum and Enum.BagIndex and Enum.BagIndex.ReagentBag
     if reagentBag and reagentBag > NUM_BAG_SLOTS then readBag(reagentBag) end
+    local keyring=Enum and Enum.BagIndex and Enum.BagIndex.Keyring
+    if keyring and keyring<0 and C_Container.GetContainerNumSlots(keyring)>0 then readBag(keyring) end
+    if wire then addon.linkUpdate(1,wire) end
     if quotes then db.quotes[house]=quotes end
     addon.observe(counts,bound)
     db.bags = {}
@@ -276,7 +301,22 @@ local function bags(capture)
     for id,n in pairs(bound) do table.insert(db.bound,"U|"..id.."|"..n) end
     for id,n in pairs(counts) do table.insert(db.bags,"B|"..id.."|"..n) end
     db.header = table.concat({"H",1,clean(UnitName("player")),clean(GetRealmName()),time(),GetMoney()}, "|")
-    update()
+    if panel:IsShown() then updateSummary() end
+end
+
+-- Let container UI callbacks finish before reading slots or updating the panel.
+-- A money change and several bag notifications can describe the same transfer.
+local inventoryPending,bankPending
+local function queueInventory(includeBank)
+    if includeBank and bankOpen then bankPending=true end
+    if inventoryPending then return end
+    inventoryPending=true
+    C_Timer.After(0,function()
+        local readBankNow=bankPending
+        inventoryPending,bankPending=nil,nil
+        if readBankNow then captureBank() end
+        bags(false,true)
+    end)
 end
 
 local function recipes()
@@ -370,29 +410,66 @@ local function received()
         db.latest[scan.house]=journal
         db.market=rows
         db.stamp="M|"..stamp.."|"..#rows.."|"..db.scanSeq.."|"..scan.house
-        update("Scan complete. "..scan.house.." AH")
+        update("Scan complete. Type /reload to save.")
         db.quotes[scan.house]=nil
+        C_Timer.After(0.5,refreshOwned)
         bags(true)
-        say("Scan complete: "..#rows.." listings captured. Type /reload in chat to save them.")
-        StaticPopup_Show("GOBLINGPT_SYNC",#rows)
+        if addon.sendMarket(journal) then
+            update("Sending market. Keep the bars visible.")
+            say("Scan complete: "..#rows.." listings. Sending market via GoblinLink. Keep WoW visible and wait for desktop confirmation before /reload.")
+        else
+            say("Scan complete: "..#rows.." listings captured. Type /reload in chat to save them.")
+        end
         if SOUNDKIT and SOUNDKIT.READY_CHECK then PlaySound(SOUNDKIT.READY_CHECK) end
     end
     chunk()
 end
 
-StaticPopupDialogs.GOBLINGPT_SYNC = {
-    text="GoblinGPT captured %d listings. Type /reload in chat to sync with the desktop.",
-    button1="Okay", timeout=0, hideOnEscape=true,
-
-}
 SLASH_GOBLINGPT1="/goblin"
 SlashCmdList.GOBLINGPT=function(msg)
-    if msg=="neutral" or msg=="faction" then
+    msg=msg:lower():match("^%s*(.-)%s*$")
+    if msg=="link" or msg:match("^link%s") then
+        local mode=msg:match("^link%s*(.*)$")
+        if mode=="" then mode=addon.linkEnabled and "off" or "on" end
+        if mode=="on" or mode=="off" then
+            db.linkOff=mode=="off"
+            addon.setLinkEnabled(not db.linkOff)
+            if addon.linkEnabled then
+                bags()
+                if bankOpen then captureBank() end
+            end
+        elseif mode=="market" then
+            local key=open and house or (db.stamp and db.stamp:match("|(%a+)$"))
+            if not addon.linkEnabled then say("Use /goblin link on first.")
+            elseif addon.sendMarket(db.latest[key]) then say("Replaying "..key.." market. Keep WoW visible.")
+            else say("No saved scan for this house.") end
+            return
+        elseif mode=="stop" then
+            addon.stopMarket()
+            say("Market transmission stopped.")
+            return
+        elseif mode=="layout" then
+            addon.editLink()
+            return
+        elseif mode=="test" then
+            if not addon.testLink() then say("Use /goblin link on first."); return end
+            bags()
+            say("Testing two extra GoblinLink bars for 30 seconds.")
+            return
+        elseif mode~="status" then
+            say("/goblin link [on|off|status|layout|test|market|stop]")
+            return
+        end
+        say(addon.linkEnabled and "GoblinLink on." or "GoblinLink off.")
+        if mode=="status" then say(addon.marketStatus()) end
+        if mode=="status" and db.lastBlockedAction then say(db.lastBlockedAction) end
+    elseif msg=="neutral" or msg=="faction" then
         if not open or active then say("Open the AH and select a house before scanning."); return end
         house=msg=="neutral" and "Neutral" or "Faction"
+        C_Timer.After(0.5,refreshOwned)
         update(house.." AH selected for this visit.")
     elseif msg=="crates" then
-        addon.crateLog()
+        addon.crateStatus()
     elseif msg=="status" or msg=="" then
         update()
         panel:Show()
@@ -402,7 +479,7 @@ SlashCmdList.GOBLINGPT=function(msg)
             say(captureBank() and "Character bank captured." or "Bank unavailable. Wait for it to load and sync again.")
         end
         bags()
-        StaticPopup_Show("GOBLINGPT_SYNC",#db.market)
+        say("Snapshot ready. Type /reload to sync with the desktop.")
     elseif msg=="scan" then
         if not open then say("Open the auction house first. Use /goblin sync for bags and gear."); return end
         if active then say("Already scanning."); return end
@@ -415,8 +492,7 @@ SlashCmdList.GOBLINGPT=function(msg)
         if house=="Unknown" then say("Select /goblin neutral or /goblin faction before scanning."); return end
         local scan={house=house}
         active=scan
-        StaticPopup_Hide("GOBLINGPT_SYNC")
-        panel:Show()
+        if not db.manualAHPanel then panel:Show() end
         update("Waiting for auction data. Keep the AH open.")
         say("Reading auctions. Keep the auction house open.")
         C_Timer.After(90,function()
@@ -437,14 +513,14 @@ SlashCmdList.GOBLINGPT=function(msg)
         db.recipes,db.learned,db.professions,db.recipeTime={},{},{},nil
         update("Recipes cleared. Reopen professions.")
         say("Recipes cleared. Reopen professions.")
-    else say("/goblin status • /goblin scan • /goblin sync • /goblin reset") end
+    else say("/goblin link [on|off|status|layout|test|market|stop] /goblin status • /goblin scan • /goblin sync • /goblin reset") end
 end
 for _,e in ipairs({"PLAYER_LOGIN","PLAYER_ENTERING_WORLD","PLAYER_EQUIPMENT_CHANGED","BAG_UPDATE_DELAYED","PLAYER_MONEY","TRADE_SKILL_SHOW","TRADE_SKILL_LIST_UPDATE",
     "BANKFRAME_OPENED","BANKFRAME_CLOSED","PLAYERBANKSLOTS_CHANGED",
     "AUCTION_HOUSE_SHOW","AUCTION_HOUSE_CLOSED","REPLICATE_ITEM_LIST_UPDATE","ITEM_DATA_LOAD_RESULT"}) do
     frame:RegisterEvent(e)
 end
-for _,e in ipairs({"BANK_TABS_CHANGED","BAG_CONTAINER_UPDATE"}) do
+for _,e in ipairs({"BANK_TABS_CHANGED","BAG_CONTAINER_UPDATE","ADDON_ACTION_BLOCKED","ADDON_ACTION_FORBIDDEN"}) do
     pcall(frame.RegisterEvent,frame,e)
 end
 frame:SetScript("OnEvent",function(_,e,id,success)
@@ -452,6 +528,13 @@ frame:SetScript("OnEvent",function(_,e,id,success)
         playerLabel:SetText(UnitName("player").." - "..GetRealmName())
         GoblinLedger=GoblinLedger or {market={},recipes={},names={}}
         db=GoblinLedger
+        -- Forever's gamepad frame handler can call a protected function when
+        -- the AH closes. Keep the scan panel manual on affected characters.
+        if db.lastBlockedAction and db.lastBlockedAction:find("SetPreferredGamepadInteractTarget",1,true) then
+            db.manualAHPanel=true
+        end
+        if addon.linkLayout then db.linkLayout=addon.linkLayout(db.linkLayout) end
+        if addon.setLinkEnabled then addon.setLinkEnabled(not db.linkOff) end
         db.vendor=db.vendor or {}
         pendingVendor={}
         db.latest=db.latest or {}
@@ -485,31 +568,45 @@ frame:SetScript("OnEvent",function(_,e,id,success)
         for id in pairs(addon.bundles) do remember(id) end
         update("Open the auction house to scan.")
     elseif not db then return
+    elseif e=="ADDON_ACTION_BLOCKED" or e=="ADDON_ACTION_FORBIDDEN" then
+        if id==addonName then
+            if tostring(success):find("SetPreferredGamepadInteractTarget",1,true) then db.manualAHPanel=true end
+            db.lastBlockedAction=date("%m/%d %H:%M:%S",time()).." "..e.." "..tostring(success)..
+                (addon.linkEnabled and " (link on)" or " (link off)")..
+                (lastAHEvent and (" "..lastAHEvent.." +"..(time()-lastAHTime).."s") or "")..
+                (active and " scanning" or "")..(panel:IsShown() and " panel shown" or " panel hidden")
+        end
     elseif e=="BANKFRAME_OPENED" then
         bankOpen=true
         C_Timer.After(0.3,captureBank)
-    elseif e=="BANKFRAME_CLOSED" then bankOpen=false
-    elseif e=="PLAYERBANKSLOTS_CHANGED" or e=="BANK_TABS_CHANGED" or e=="BAG_CONTAINER_UPDATE" then captureBank()
+    elseif e=="BANKFRAME_CLOSED" then bankOpen,bankPending=false,nil
+    elseif e=="BAG_CONTAINER_UPDATE" then
+        if bankOpen then queueInventory(true) end
+    elseif e=="PLAYERBANKSLOTS_CHANGED" or e=="BANK_TABS_CHANGED" then captureBank()
     elseif e=="PLAYER_EQUIPMENT_CHANGED" then equipment()
-    elseif e=="PLAYER_ENTERING_WORLD" or e=="BAG_UPDATE_DELAYED" or e=="PLAYER_MONEY" then
-        if e=="BAG_UPDATE_DELAYED" then captureBank() end
-        bags()
+    elseif e=="PLAYER_ENTERING_WORLD" then bags()
+    elseif e=="BAG_UPDATE_DELAYED" or e=="PLAYER_MONEY" then
+        queueInventory(e=="BAG_UPDATE_DELAYED")
     elseif e=="TRADE_SKILL_SHOW" or e=="TRADE_SKILL_LIST_UPDATE" then C_Timer.After(0.3,recipes)
     elseif e=="AUCTION_HOUSE_SHOW" then
+        lastAHEvent,lastAHTime=e,time()
         open=true
         local ok,detected=pcall(detectHouse)
         house=ok and detected or "Unknown"
+        C_Timer.After(1,refreshOwned)
         bags()
         if not active and not coolingDown() then
             update(scanPrompt())
-            panel:Show()
+            if db.manualAHPanel then say(scanPrompt().." /goblin scan or /goblin status")
+            else panel:Show() end
         elseif not active then
             update("Full scan on cooldown.")
         end
     elseif e=="AUCTION_HOUSE_CLOSED" then
+        lastAHEvent,lastAHTime=e,time()
         if active then say("Scan cancelled. Previous scan retained.") end
         open=false; active=nil
-        panel:Hide()
+        if not db.manualAHPanel then panel:Hide() end
         update("Open the auction house to scan.")
     elseif e=="REPLICATE_ITEM_LIST_UPDATE" then received()
     elseif e=="ITEM_DATA_LOAD_RESULT" then
