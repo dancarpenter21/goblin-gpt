@@ -90,10 +90,12 @@ local function place(edge,pos,preset,w,h,used)
     end
 end
 local function fitLayout(w,h)
-    local result={}
-    local used={}
+    -- Reserve the whole bottom band, including any trailing partial page.
+    local marketBand={x=0,y=h-6,right=w,bottom=h,count=math.min(16,floor(w/384))}
+    local result={[3]=marketBand}
+    local used={marketBand}
     for pass=1,2 do
-        for i=1,3 do
+        for i=1,2 do
             local v=layout[i]
             local vertical=v.edge%2==0
             if vertical==(pass==2) then
@@ -105,6 +107,10 @@ local function fitLayout(w,h)
         end
     end
     return result
+end
+
+function addon.marketClearance()
+    return "Keep the bottom 6 pixels and the inventory bar clear during AH transfers."
 end
 
 local holding=false
@@ -131,12 +137,13 @@ local function resize()
 end
 function addon.linkLayout(saved)
     layout=type(saved)=="table" and saved or {}
-    for i=1,3 do
+    layout[3]={edge=3,pos=1,length=5}
+    for i=1,2 do
         local v=layout[i]
         if type(v)~="table" or not edges[v.edge] or (v.pos~=1 and v.pos~=2 and v.pos~=3) then
             layout[i]={edge=1,pos=1}
         end
-        if not labels[layout[i].length] then layout[i].length=i==3 and 5 or 1 end
+        if not labels[layout[i].length] then layout[i].length=1 end
     end
     resize()
     return layout
@@ -190,6 +197,11 @@ local function prepareBars()
             frame:SetSize(384,6)
             frame:Hide()
             frame:EnableMouse(false)
+            if lane==2 then
+                local background=frame:CreateTexture(nil,"BACKGROUND")
+                background:SetAllPoints()
+                background:SetColorTexture(0,0,0,1)
+            end
             probes[lane]={frame=frame,cells=makeCells(frame),previous={}}
         end
         local p=probes[lane]
@@ -307,8 +319,8 @@ function addon.sendMarket(journal)
 end
 function addon.stopMarket() endMarket() end
 function addon.marketStatus()
-    if packing then return "Packing market." end
-    if market then return "Market pass "..market.pass.."/2: "..floor(100*market.index/(market.pages+#market.parity)).."% sent." end
+    if packing then return "Packing market. "..addon.marketClearance() end
+    if market then return "Market pass "..market.pass.."/2: "..floor(100*market.index/(market.pages+#market.parity)).."% sent. "..addon.marketClearance() end
     return "Market idle."
 end
 local function updateMarket(dt)
@@ -461,6 +473,8 @@ function addon.editLink()
         label("Click to cycle. Changes apply to this character.",16,42)
         local size=f:CreateFontString(nil,"OVERLAY","GameFontHighlightSmall")
         size:SetPoint("TOPLEFT",16,-172)
+        local clearance=f:CreateFontString(nil,"OVERLAY","GameFontNormalSmall")
+        clearance:SetPoint("TOPLEFT",16,-190)
         local function button(x,y,width,text,action)
             local b=CreateFrame("Button",nil,f,"UIPanelButtonTemplate")
             b:SetSize(width,26)
@@ -480,10 +494,11 @@ function addon.editLink()
             end
             resize()
             local fitted=fitLayout(GetPhysicalScreenSize())
-            for i,r in ipairs(fitted or {}) do fitted[i]=r.count*384 end
+            for i,r in ipairs(fitted or {}) do fitted[i]=i==3 and r.right or r.count*384 end
             size:SetText(fitted and ("Fitted lengths (px):  "..table.concat(fitted,"   /   ")) or "Layout unavailable")
+            clearance:SetText(addon.marketClearance())
         end
-        for i,name in ipairs({"Inventory","Auction activity","Market data"}) do
+        for i,name in ipairs({"Inventory","Auction activity"}) do
             local y=66+(i-1)*34
             label(name,16,y+6)
             rows[i]={
@@ -491,13 +506,15 @@ function addon.editLink()
                 button(288,y,106,"",function() layout[i].pos=layout[i].pos%3+1; refresh() end)
             }
         end
+        label("Market data",16,140)
+        label("Bottom edge  /  Full width (fixed)",153,140)
         button(16,211,140,"Preview 30s",function() SlashCmdList.GOBLINGPT("link test") end)
         button(163,211,116,"Reset layout",function()
-            for i=1,3 do layout[i]={edge=1,pos=1,length=i==3 and 5 or 1} end
+            for i=1,2 do layout[i]={edge=1,pos=1,length=1} end
             refresh()
         end)
         button(286,211,108,"Done",function() f:Hide() end)
-        for i=1,3 do
+        for i=1,2 do
             rows[i][3]=button(402,66+(i-1)*34,118,"",function()
                 layout[i].length=layout[i].length%#labels+1
                 refresh()

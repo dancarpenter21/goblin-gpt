@@ -107,6 +107,8 @@ public partial class MainWindow
             if (chosen && chat.Archived) ArchiveGroup.IsExpanded = true;
             else if (chosen && panel == Settled) SettledGroup.IsExpanded = true;
         }
+        SettledGroup.Tag = Settled.Children.Count.ToString();
+        ArchiveGroup.Tag = Archived.Children.Count.ToString();
         WorkingGroup.Visibility = Working.Children.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         if (moving != null && moving == selected && workingId == null && current?.Settled == false)
             ReadyScroll.ScrollToTop();
@@ -238,10 +240,21 @@ public partial class MainWindow
         if (Chat.Children.Count != before) throw new InvalidOperationException("Misrouted reply");
         ChangeState(true,false);
         ChangeState(true,true);
+        UpdateLayout();
+        if (!Archived.IsVisible || !Equals(ArchiveGroup.Tag,"1") || !Equals(SettledGroup.Tag,"0"))
+            throw new InvalidOperationException("Archived thread group failed");
         if (Composer.IsVisible || !Restore.IsVisible) throw new InvalidOperationException("Archive failed");
         RestoreChat(this,new());
+        UpdateLayout();
+        if (!Settled.IsVisible || !Equals(SettledGroup.Tag,"1") || !Equals(ArchiveGroup.Tag,"0"))
+            throw new InvalidOperationException("Settled thread group failed");
         if (current?.Settled != true || current.Archived) throw new InvalidOperationException("Restore failed");
+        const string unicode = "🪙 Gold · Χρυσός · Золото · 金 · 골드";
+        Append(first,"GoblinGPT",unicode);
         SelectChat(first);
+        var reply = (TextBox)((StackPanel)((Border)Chat.Children[^1]).Child).Children[0];
+        if (reply.Text != unicode || !reply.FontFamily.Source.Contains("Segoe UI Emoji"))
+            throw new InvalidOperationException("Unicode chat text or emoji fallback missing");
         SettledGroup.IsExpanded = ArchiveGroup.IsExpanded = false;
         Side.Visibility = Visibility.Visible;
     }

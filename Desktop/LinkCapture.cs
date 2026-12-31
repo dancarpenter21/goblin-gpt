@@ -198,6 +198,10 @@ internal sealed class LinkCapture(bool probe=false) : IDisposable
             int lanes=probe?3:marketActive?2:1;
             for(int i=0;i<lanes;i++)
             {
+                // Read every complete bottom page on first acquisition, even if
+                // an overlay hides the first one. Keep discovery for older addons.
+                if(!probe && i==1 && locked[i]==null)
+                    locked[i]=new Strip(0,height-6,false,Math.Min(16,width/384));
                 if(locked[i] is Strip s && Read(dc,pos,s,out var span)==i)
                     Accept(i,s,span);
                 else
@@ -301,8 +305,8 @@ public partial class MainWindow
                 if(data!=null || scan!=null || progress!=marketPercent)
                     await Dispatcher.InvokeAsync(()=>{
                         if(progress<0 && marketPercent is >=0 and <100)
-                            Note.Text="Incomplete market. Previous prices retained. Use /goblin link market to resend.";
-                        marketPercent=progress;
+                            Note.Text="Incomplete market. Previous prices retained. Clear the bottom 6 pixels of WoW and the inventory bar, then use /goblin link market to resend.";
+                        if(progress!=marketPercent) UpdateMarketProgress(progress);
                         if(data!=null) ReceiveLink(data);
                         if(scan!=null) { pendingMarket=scan; ApplyMarket(); }
                     },System.Windows.Threading.DispatcherPriority.Background,token);

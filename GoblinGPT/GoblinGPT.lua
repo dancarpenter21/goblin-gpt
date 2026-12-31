@@ -416,7 +416,7 @@ local function received()
         bags(true)
         if addon.sendMarket(journal) then
             update("Sending market. Keep the bars visible.")
-            say("Scan complete: "..#rows.." listings. Sending market via GoblinLink. Keep WoW visible and wait for desktop confirmation before /reload.")
+            say("Scan complete: "..#rows.." listings. Sending market via GoblinLink. "..addon.marketClearance().." Keep WoW visible and wait for desktop confirmation before /reload.")
         else
             say("Scan complete: "..#rows.." listings captured. Type /reload in chat to save them.")
         end
@@ -441,7 +441,7 @@ SlashCmdList.GOBLINGPT=function(msg)
         elseif mode=="market" then
             local key=open and house or (db.stamp and db.stamp:match("|(%a+)$"))
             if not addon.linkEnabled then say("Use /goblin link on first.")
-            elseif addon.sendMarket(db.latest[key]) then say("Replaying "..key.." market. Keep WoW visible.")
+            elseif addon.sendMarket(db.latest[key]) then say("Replaying "..key.." market. Keep WoW visible. "..addon.marketClearance())
             else say("No saved scan for this house.") end
             return
         elseif mode=="stop" then

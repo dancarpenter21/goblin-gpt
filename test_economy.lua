@@ -411,19 +411,19 @@ local first=#frames
 SlashCmdList.GOBLINGPT("link layout")
 local editor=frames[first+1]
 assert(GoblinLedger.linkLayout[3].length==5)
-frames[first+13]:OnClick()
+frames[first+10]:OnClick()
 assert(editor.visible)
 frames[first+2]:OnClick()
 frames[first+5]:OnClick()
-frames[first+6]:OnClick()
-frames[first+6]:OnClick()
 send("PLAYER_LOGIN")
 local layout=GoblinLedger.linkLayout
-assert(layout[3].length==1)
-assert(layout[1].edge==2 and layout[2].pos==2 and layout[3].edge==3)
-frames[first+9]:OnClick()
-for i=1,3 do assert(layout[i].edge==1 and layout[i].pos==1) end
-frames[first+10]:OnClick()
+assert(layout[2].length==2 and layout[1].edge==2 and layout[2].pos==2)
+assert(layout[3].edge==3 and layout[3].length==5)
+assert(addon.marketClearance():find("bottom 6 pixels",1,true))
+frames[first+7]:OnClick()
+for i=1,2 do assert(layout[i].edge==1 and layout[i].pos==1 and layout[i].length==1) end
+assert(layout[3].edge==3 and layout[3].length==5)
+frames[first+8]:OnClick()
 assert(not editor.visible)
 print("PASS independent layout buttons, reload and reset")
 panel:Hide()

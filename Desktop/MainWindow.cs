@@ -148,9 +148,17 @@ public partial class MainWindow : Window
     }
     string FeeKey => Store.House(source)=="Unknown" ? "fee" : "fee-"+Store.House(source);
     string SelectedSource => Characters.SelectedIndex==0 && liveSource!=null ? liveSource : sources[Math.Max(0, Characters.SelectedIndex - 1)];
+    void UpdateMarketProgress(int percent)
+    {
+        marketPercent = percent;
+        bool receiving = percent is >= 0 and < 100;
+        MarketTransfer.Visibility = receiving ? Visibility.Visible : Visibility.Collapsed;
+        if (!receiving) return;
+        MarketBar.Value = percent;
+        MarketLabel.Text = $"Receiving AH scan {percent}%";
+    }
     void UpdateScanAge() => ScanAge.Text = source == "demo" ? "Demo · No saved AH scan" :
-        Store.House(source) + " · " + Ledger.ScanAge(ledger.ScanTime, Store.Now) + (adjusted ? " · Adjusted" : LinkStatus) +
-        (marketPercent is >=0 and <100 ? $" \u00b7 Market {marketPercent}%" : "");
+        Store.House(source) + " · " + Ledger.ScanAge(ledger.ScanTime, Store.Now) + (adjusted ? " · Adjusted" : LinkStatus);
     string CharacterLabel => source == "demo" ? "Demo · sample prices" : ledger.Character + " · " + Store.House(source);
     void UpdateStatus() => Status.Text = (source == "demo" ? "" :
         (Characters.SelectedIndex == 0 ? "Last synced · " : "Selected · ") + CharacterLabel + "\n") +
@@ -268,6 +276,15 @@ public partial class MainWindow : Window
         ReceiveLink(packet with {Character="Bob · Booty Bay"});
         if(!CharacterLabel.StartsWith("Alice ")) throw new Exception("Mismatched realm");
         if(FindLiveSource("Alice · realm")==null) throw new Exception("Live source lookup");
+        UpdateMarketProgress(0);
+        if (!MarketBar.IsVisible || MarketBar.Value != 0) throw new Exception("Market transfer start");
+        UpdateMarketProgress(57);
+        if (MarketBar.Value != 57 || !MarketLabel.Text.Contains("57%")) throw new Exception("Market progress");
+        UpdateMarketProgress(100);
+        if (MarketTransfer.IsVisible) throw new Exception("Market transfer complete");
+        UpdateMarketProgress(25);
+        UpdateMarketProgress(-1);
+        if (MarketTransfer.IsVisible) throw new Exception("Market transfer stopped");
         Characters.SelectedIndex=sources.IndexOf(both+"|Neutral")+1;
         pendingMarket=new(packet.Character,"Faction",3,Store.Now,2,[(42,1,300,2)]);
         ApplyMarket();

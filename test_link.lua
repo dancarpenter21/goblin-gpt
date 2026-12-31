@@ -22,7 +22,8 @@ function bar:Hide() self.visible=false end
 function bar:Show() self.visible=true end
 function bar:SetScale(s) assert(math.abs(s*height-768)<0.001) end
 function bar:SetScript(name,fn) self[name]=fn end
-function bar:CreateTexture()
+function bar:CreateTexture(_,layer)
+    if layer=="BACKGROUND" then return {SetAllPoints=noop,SetColorTexture=noop} end
     local target=rawget(self,"cells") or cells
     local i=#target+1
     target[i]=0
@@ -74,15 +75,18 @@ local probePath=barsFile or (arg and arg[2])
 if probePath then
     assert(#children==0 and addon.testLink())
     local strips={bar,children[1],children[2]}
-    for n=0,1727 do
+    for n=0,143 do
         local saved={}
-        for i=1,3 do
+        for i=1,2 do
             local code=math.floor(n/12^(i-1))%12
             saved[i]={edge=math.floor(code/3)+1,pos=code%3+1,length=1}
         end
         addon.linkLayout(saved)
         assert(bar.visible)
-        for i,f in ipairs(strips) do
+        assert(strips[3].x==0 and strips[3].width==width and strips[3].y==height-6)
+        for i=1,2 do
+            local f=strips[i]
+            assert(f.y+f.height<=height-6)
             local e,p=saved[i].edge,saved[i].pos
             local v=e%2==0
             assert(f.width==(v and 6 or 384) and f.height==(v and 384 or 6))
@@ -98,8 +102,8 @@ if probePath then
         end
     end
     addon.linkLayout({{},{},{edge=1,pos=1,length=1}})
-    assert(bar.y==0 and children[1].y==6 and children[2].y==12)
-    print("PASS 1728 independent edge layouts")
+    assert(bar.y==0 and children[1].y==6 and children[2].y==height-6)
+    print("PASS 144 independent edge layouts with reserved market rows")
     local probe=assert(io.open(probePath,"wb"))
     for i=1,300 do
         now=now+.099
@@ -119,11 +123,11 @@ if probePath then
     mixed[1].edge=3
     mixed[1].pos=3
     addon.linkLayout(mixed)
-    assert(children[2].width==3456 and children[2].y==2154)
+    assert(children[2].width==3840 and children[2].y==2154 and bar.y==2148)
     mixed[1].edge=1
     mixed[3].edge=4
     addon.linkLayout(mixed)
-    assert(children[2].height==1920 and children[2].width==6)
+    assert(children[2].height==6 and children[2].width==3840)
     for _,size in ipairs({{1366,768},{1920,1080},{2560,1440},{3840,2160}}) do
         width,height=unpack(size)
         for preset=1,5 do
@@ -136,7 +140,12 @@ if probePath then
                     for i,f in ipairs(strips) do
                         assert(f.x>=0 and f.y>=0 and f.x+f.width<=width and f.y+f.height<=height)
                         assert(f.width==6 or f.height==6)
-                        assert(f.width*f.height==f.parts*384*6)
+                        if i==3 then
+                            assert(f.x==0 and f.y==height-6 and f.width==width and f.height==6)
+                            assert(f.parts==math.min(16,math.floor(width/384)))
+                        else
+                            assert(f.width*f.height==f.parts*384*6)
+                        end
                         for j=1,i-1 do
                             local g=strips[j]
                             assert(f.x>=g.x+g.width or g.x>=f.x+f.width or f.y>=g.y+g.height or g.y>=f.y+f.height)
