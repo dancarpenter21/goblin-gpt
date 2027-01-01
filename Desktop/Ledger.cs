@@ -18,6 +18,31 @@ sealed partial class Ledger
     internal record Stack(int Item, int Size, long Cost);
     readonly List<Recipe> recipes = [];
     readonly Dictionary<int,string> learned = [];
+    record Cooldown(long Checked, long Ready, int Charges, int Max)
+    {
+        // Only the next recovery is known for partially recharged recipes.
+        public int Limit(long now) => Max == 0 ? 10000 :
+            Math.Min(Max, Charges + (Ready > 0 && Ready <= now ? 1 : 0));
+        public string Describe(long now)
+        {
+            string state = Max == 0 ? "no active cooldown reported" : $"{Limit(now)}/{Max} casts available";
+            if (Ready > now) state += $", next at {Local(Ready)}";
+            else if (Ready > 0) state += " (estimated after reset)";
+            return $"{state}, checked {Local(Checked)}";
+        }
+        static string Local(long seconds) => DateTimeOffset.FromUnixTimeSeconds(seconds).LocalDateTime.ToString("MMM dd HH:mm:ss");
+    }
+    readonly Dictionary<int,Cooldown> cooldowns = [];
+    string CooldownInfo(int id) => cooldowns.TryGetValue(id,out var cd) ? cd.Describe(Now) : "cooldown unknown";
+    string CooldownReport()
+    {
+        var rows = learned.Keys.Where(id => cooldowns.TryGetValue(id,out var cd) && cd.Max > 0)
+            .Select(id => $"{learned[id]} (#{id}): {CooldownInfo(id)}").Order().ToList();
+        int unknown = learned.Keys.Union(supported).Count(id => !cooldowns.ContainsKey(id));
+        if (rows.Count == 0) rows.Add("No limited crafts recorded.");
+        if (unknown > 0 || cooldowns.Count == 0) rows.Add("Cooldown coverage incomplete. Open professions and /reload.");
+        return string.Join("\n",rows);
+    }
     readonly Dictionary<int,(string Profession,string Color)> skills = [];
     readonly List<(string Slot,int Id,string Details)> equipment = [];
     string? player;
@@ -73,7 +98,7 @@ sealed partial class Ledger
         if (!text.TrimStart().StartsWith("GoblinLedger = {") || !text.TrimEnd().EndsWith('}'))
             throw new InvalidDataException("Incomplete export");
         int expected = 0, count = 0;
-        foreach (Match match in Regex.Matches(text, "\"([HBANRMLTUPDGVK]\\|[^\"\r\n]+)\""))
+        foreach (Match match in Regex.Matches(text, "\"([HBANRMLTUPDGVKC]\\|[^\"\r\n]+)\""))
         {
             var a = match.Groups[1].Value.Split('|');
             int I(int n) => int.Parse(a[n]);
@@ -95,6 +120,7 @@ sealed partial class Ledger
                     if (a.Length > 4) player += $" · Gear captured {DateTimeOffset.FromUnixTimeSeconds(L(4)).LocalDateTime:MMM dd HH:mm}";
                     break;
                 case "G": equipment.Add((a[1],I(2),a[3].Trim())); break;
+                case "C" when a.Length == 6: cooldowns[I(1)] = new(L(2),L(3),I(4),I(5)); break;
                 case "L":
                     learned[I(1)] = a[2];
                     if (a.Length >= 5) skills[I(1)] = (a[3],a[4]);
@@ -173,7 +199,8 @@ sealed partial class Ledger
         item = item.Trim().ToLowerInvariant();
         if (item == "sellthrough") return SellThrough(0,0);
         if (item == "slots" || item == "bank slots") return SlotReport(item=="slots"?1:2);
-        if (item == "status") return Status;
+        if (item == "status") return Status + "\n" + CooldownReport();
+        if (item == "cooldowns") return CooldownReport();
         if (item == "bank" || item.StartsWith("bank "))
         {
             if (bankTime == null) return "Bank not captured. Open your character bank, wait for it to load, then /goblin sync and /reload.";
@@ -212,7 +239,8 @@ sealed partial class Ledger
         if (item.StartsWith("recipes"))
         {
             var filter = item[7..].Trim();
-            string Context(int id) => skills.TryGetValue(id,out var skill) ? $" [{skill.Profession}, {skill.Color}]" : "";
+            string Context(int id) => (skills.TryGetValue(id,out var skill) ? $" [{skill.Profession}, {skill.Color}]" : "") +
+                $" [{CooldownInfo(id)}]";
             var rows = recipes.Select(r => $"{r.Yield} × {Label(r.Output)} ← " +
                 string.Join(", ", r.Needs.Select(n => $"{n.Value} × {Label(n.Key)}")) + Context(r.Id))
                 .Concat(learned.Keys.Except(supported).Select(id => $"{learned[id]} (unsupported){Context(id)}"))
@@ -254,7 +282,12 @@ sealed partial class Ledger
         }
         HashSet<int> focus = target == 0 ? [.. Materials(includeBank).Where(i => Owned(i)>0)] : [target];
         var depth = focus.ToDictionary(i => i, _ => 0);
-        List<Recipe> steps = [], remaining = [.. recipes];
+        long plannedAt = Now;
+        int Limit(Recipe r) => cooldowns.GetValueOrDefault(r.Id)?.Limit(plannedAt) ?? 10000;
+        List<Recipe> steps = [], remaining = recipes.Where(r => Limit(r)>0).ToList();
+        int blocked = recipes.Count - remaining.Count;
+        if (blocked > 0) lines.Add($"{blocked} recipes excluded by crafting cooldowns.");
+        if (recipes.Any(r => !cooldowns.ContainsKey(r.Id))) lines.Add("Some crafting cooldowns unknown. Verify before crafting.");
         int skipped = 0;
         while (remaining.Count > 0)
         {
@@ -296,7 +329,7 @@ sealed partial class Ledger
                 return true;
             }
             foreach (var group in producers) Visit(group.Key);
-            int cycles = recipes.Count - skipped - steps.Count;
+            int cycles = recipes.Count - blocked - skipped - steps.Count;
             if (cycles > 0) lines.Add($"{cycles} cyclic routes excluded.");
         }
         if (skipped > 0) lines.Add($"{skipped} recipes skipped for missing prices.");
@@ -339,7 +372,7 @@ sealed partial class Ledger
                 var purchased = new Dictionary<int,long>();
                 var available = recipe.Needs.Keys.ToDictionary(i => i, Owned);
                 long spend = 0, used = 0;
-                for (int n = 1; n <= 10000; n++)
+                for (int n = 1, limit = Limit(recipe); n <= limit; n++)
                 {
                     bool feasible = true;
                     foreach (var (id, amount) in recipe.Needs)
@@ -393,7 +426,7 @@ sealed partial class Ledger
         void Entry(int i, double value) { index.Add(i); values.Add(value); }
         foreach (var r in steps)
         {
-            Column(10000, 0.001);
+            Column(Limit(r), 0.001);
             Entry(row[r.Output], r.Yield);
             foreach (var (i, q) in r.Needs) Entry(row[i], -q);
         }

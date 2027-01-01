@@ -42,6 +42,12 @@ The addon requests a refresh after posting or cancelling when the AH is availabl
 
 The button counts distinct auction IDs. The table preserves every row, including multiple portions of one auction. The desktop keeps this preview in memory. Chat analytics, auction history, sales and mail still use the normal disk sync. A missing listing does not confirm a sale.
 
+## Crafting cooldowns
+
+Open each profession on the character you want to check, wait for its recipes to load, then type `/reload`. Ask “Which crafting cooldowns are up?” or search **Recipes** for an individual craft. Repeat after crafting to refresh the desktop. GoblinLink does not stream cooldown changes.
+
+Plans skip locked recipes and limit crafts to reported charges. When a timer expires, the planner estimates one recovered use. Check shared cooldowns in game before committing materials. A recipe that has never shown a timer or charge limit may have an undetected limit. Older snapshots and clients without cooldown data show unknown availability.
+
 ## Live market scans
 
 For a character already synced once, keep the updated desktop running and GoblinLink on. Run `/goblin scan` at the AH as usual. Wait for scan completion before leaving the AH. Keep the inventory and market bars uncovered until the desktop confirms receipt. You can keep playing. Reloading, logging out or disabling the link ends transmission. Use `/reload` for an immediate disk sync instead.
@@ -79,6 +85,8 @@ GoblinGPT saves a JPEG preview locally with each new image message (quality 85, 
 ## Controls and privacy
 
 Opening the auction house prompts you only when the cooldown has expired. After WoW reports a blocked SetPreferredGamepadInteractTarget action, GoblinGPT switches that character to chat prompts and stops automatically opening and closing the scan panel. Use `/goblin scan` directly or `/goblin status` to open the panel. Scan completion and sync reminders appear in chat. Type `/goblin status` for the movable panel. **Scan AH** waits for the server, then shows progress while reading listings. Typing `/reload` in chat saves the current snapshot for the desktop. Bag changes update the in-game snapshot automatically.
+
+When the full panel is closed, a small click-through window shows the wait for auction data, then the percentage and number of listings read. The result stays visible for five seconds. Open `/goblin status` during a scan to switch to the full panel.
 
 The addon panel and desktop chat header show the age of the last successful AH scan, updated every second. Scans are marked stale after an hour. The addon shows the current house while the AH is open and the most recently scanned house elsewhere. The desktop shows the last saved scan for the selected character and house, so its age can differ until the transfer finishes or you sync from disk.
 

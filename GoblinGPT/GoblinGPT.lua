@@ -115,6 +115,42 @@ end
 local scanButton = button("Scan AH",12,"scan")
 local syncButton = button("Sync...",170,"sync")
 panel:Hide()
+-- Keep scan feedback available without opening an interactive gamepad target.
+local scanWindow = CreateFrame("Frame", nil, UIParent)
+scanWindow:SetSize(310, 54)
+scanWindow:SetPoint("TOP", 0, -100)
+scanWindow:SetFrameStrata("DIALOG")
+scanWindow:EnableMouse(false)
+local backdrop = scanWindow:CreateTexture(nil, "BACKGROUND")
+backdrop:SetAllPoints()
+backdrop:SetColorTexture(0.05,0.11,0.12,0.96)
+local heading = scanWindow:CreateFontString(nil,"OVERLAY","GameFontNormal")
+heading:SetPoint("TOPLEFT",12,-9)
+local detail = scanWindow:CreateFontString(nil,"OVERLAY","GameFontHighlightSmall")
+detail:SetPoint("BOTTOMLEFT",12,10)
+local fill = scanWindow:CreateTexture(nil,"ARTWORK")
+fill:SetPoint("BOTTOMLEFT")
+fill:SetHeight(3)
+fill:SetColorTexture(0.56,0.89,0.53,1)
+scanWindow:Hide()
+local displayedScan
+local function refreshScanWindow()
+    if displayedScan and not panel:IsShown() then scanWindow:Show() else scanWindow:Hide() end
+end
+panel:SetScript("OnShow",refreshScanWindow)
+panel:SetScript("OnHide",refreshScanWindow)
+local function scanStatus(scan,message,fraction)
+    displayedScan=scan
+    heading:SetText("GoblinGPT   /   "..scan.house.." AH scan")
+    detail:SetText(message)
+    if fraction then fill:SetWidth(310*fraction); fill:Show() else fill:Hide() end
+    refreshScanWindow()
+    if active~=scan then
+        C_Timer.After(5,function()
+            if displayedScan==scan then displayedScan=nil; scanWindow:Hide() end
+        end)
+    end
+end
 local scanStamp, lastTick
 local function updateAge()
     lastTick = time()
@@ -358,6 +394,21 @@ local function queueInventory(includeBank)
     end)
 end
 
+local function captureCooldown(id)
+    if not T.GetRecipeCooldown then return end
+    local ok,left,daily,charges,maximum=pcall(T.GetRecipeCooldown,id)
+    if not ok or (left~=nil and type(left)~="number") then return end
+    local stamp=time()
+    local ready=left and left>0 and stamp+math.ceil(left) or 0
+    -- Remember a previously observed single-use timer even when it is ready.
+    local previous=db.cooldowns[id]
+    if type(maximum)~="number" or maximum<=0 or type(charges)~="number" then
+        maximum=(ready>0 or daily==true or (previous and not previous:match("|0|0$"))) and 1 or 0
+        charges=ready>0 and 0 or maximum
+    end
+    db.cooldowns[id]=table.concat({"C",id,stamp,ready,charges,maximum},"|")
+end
+
 local function recipes()
     if not T or not T.GetAllRecipeIDs or (T.IsTradeSkillLinked and T.IsTradeSkillLinked()) then return end
     if T.IsTradeSkillGuild and T.IsTradeSkillGuild() then return end
@@ -377,6 +428,7 @@ local function recipes()
         if info then
             local color=({[0]="orange","yellow","green","gray"})[info.relativeDifficulty] or "unknown"
             db.learned[id] = info.learned and table.concat({"L",id,clean(info.name or tostring(id)),professionName,color},"|") or nil
+            if info.learned then captureCooldown(id) else db.cooldowns[id]=nil end
         end
         if info and info.learned and not info.isRecraft and not info.isSalvageRecipe then
             local s = T.GetRecipeSchematic(id,false)
@@ -430,7 +482,9 @@ local function received()
             i=i+1
         end
         if i<total then
-            progress:SetText("Reading listings: "..math.floor(100*i/total).."%  ("..i.."/"..total..")")
+            local message="Reading listings: "..math.floor(100*i/total).."%  ("..i.."/"..total..")"
+            progress:SetText(message)
+            scanStatus(scan,message,i/total)
             C_Timer.After(0,chunk)
             return
         end
@@ -438,6 +492,7 @@ local function received()
         if #rows==0 then
             addon.record("scan-empty",0,0,0,"unverified")
             update("No buyouts. Previous scan retained.")
+            scanStatus(scan,"No buyouts. Previous scan retained.")
             return
         end
         local stamp=time()
@@ -450,6 +505,7 @@ local function received()
         db.market=rows
         db.stamp="M|"..stamp.."|"..#rows.."|"..db.scanSeq.."|"..scan.house
         update("Scan complete. Type /reload to save.")
+        scanStatus(scan,"Scan complete. "..#rows.." buyouts captured.",1)
         db.quotes[scan.house]=nil
         C_Timer.After(0.5,refreshOwned)
         bags(true)
@@ -535,13 +591,14 @@ SlashCmdList.GOBLINGPT=function(msg)
         if house=="Unknown" then say("Select /goblin neutral or /goblin faction before scanning."); return end
         local scan={house=house}
         active=scan
-        if not db.manualAHPanel then panel:Show() end
+        scanStatus(scan,"Waiting for auction data. Keep the AH open.")
         update("Waiting for auction data. Keep the AH open.")
         say("Reading auctions. Keep the auction house open.")
         C_Timer.After(90,function()
             if active==scan and not scan.reading then
                 active=nil
                 update("No auction data received within 90 seconds.")
+                scanStatus(scan,"Scan timed out. Previous scan retained.")
                 say("Scan timed out. Previous scan retained. "..date("Next scan at %H:%M:%S.",GoblinGPTNextScan))
             end
         end)
@@ -549,17 +606,19 @@ SlashCmdList.GOBLINGPT=function(msg)
         if not ok then
             active=nil
             update("Scan unavailable.")
+            scanStatus(scan,"Scan unavailable.")
         elseif not coolingDown() then
             markRequest()
         end
     elseif msg=="reset" then
         db.recipes,db.learned,db.professions,db.recipeTime={},{},{},nil
+        db.cooldowns={}
         update("Recipes cleared. Reopen professions.")
         say("Recipes cleared. Reopen professions.")
     else say("/goblin link [on|off|status|layout|test|auctions|market|stop] /goblin status • /goblin scan • /goblin sync • /goblin reset") end
 end
 for _,e in ipairs({"PLAYER_LOGIN","PLAYER_ENTERING_WORLD","PLAYER_EQUIPMENT_CHANGED","BAG_UPDATE_DELAYED","PLAYER_MONEY","TRADE_SKILL_SHOW","TRADE_SKILL_LIST_UPDATE",
-    "BANKFRAME_OPENED","BANKFRAME_CLOSED","PLAYERBANKSLOTS_CHANGED",
+    "BANKFRAME_OPENED","BANKFRAME_CLOSED","PLAYERBANKSLOTS_CHANGED","TRADE_SKILL_ITEM_CRAFTED_RESULT",
     "AUCTION_HOUSE_SHOW","AUCTION_HOUSE_CLOSED","REPLICATE_ITEM_LIST_UPDATE","ITEM_DATA_LOAD_RESULT"}) do
     frame:RegisterEvent(e)
 end
@@ -607,6 +666,7 @@ frame:SetScript("OnEvent",function(_,e,id,success)
         if hooksecurefunc then hooksecurefunc(AH,"ReplicateItems",markRequest) end
         db.recipeVersions=db.recipeVersions or {}
         db.learned=db.learned or {}
+        db.cooldowns=db.cooldowns or {}
         db.professions=db.professions or {}
         for id in pairs(addon.bundles) do remember(id) end
         update("Open the auction house to scan.")
@@ -630,7 +690,7 @@ frame:SetScript("OnEvent",function(_,e,id,success)
     elseif e=="PLAYER_ENTERING_WORLD" then bags()
     elseif e=="BAG_UPDATE_DELAYED" or e=="PLAYER_MONEY" then
         queueInventory(e=="BAG_UPDATE_DELAYED")
-    elseif e=="TRADE_SKILL_SHOW" or e=="TRADE_SKILL_LIST_UPDATE" then C_Timer.After(0.3,recipes)
+    elseif e=="TRADE_SKILL_SHOW" or e=="TRADE_SKILL_LIST_UPDATE" or e=="TRADE_SKILL_ITEM_CRAFTED_RESULT" then C_Timer.After(0.3,recipes)
     elseif e=="AUCTION_HOUSE_SHOW" then
         visit=visit+1
         lastAHEvent,lastAHTime=e,time()
@@ -648,8 +708,12 @@ frame:SetScript("OnEvent",function(_,e,id,success)
         end
     elseif e=="AUCTION_HOUSE_CLOSED" then
         lastAHEvent,lastAHTime=e,time()
-        if active then say("Scan cancelled. Previous scan retained.") end
+        local cancelled=active
         open=false; active=nil
+        if cancelled then
+            say("Scan cancelled. Previous scan retained.")
+            scanStatus(cancelled,"Scan cancelled. Previous scan retained.")
+        end
         if not db.manualAHPanel then panel:Hide() end
         update("Open the auction house to scan.")
     elseif e=="REPLICATE_ITEM_LIST_UPDATE" then received()

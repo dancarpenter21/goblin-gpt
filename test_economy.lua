@@ -4,11 +4,11 @@ local frames={}
 local function noop() end
 function CreateFrame()
     local f=setmetatable({},{__index=function() return noop end})
-    function f:Show() self.visible=true end
-    function f:Hide() self.visible=false end
+    function f:Show() self.visible=true; self:OnShow() end
+    function f:Hide() self.visible=false; self:OnHide() end
     function f:IsShown() return self.visible end
     function f:SetEnabled(v) self.enabled=v end
-    function f:CreateTexture() return self end
+    function f:CreateTexture() return setmetatable({},getmetatable(self)) end
     f.labels={}
     function f:CreateFontString()
         local label=setmetatable({SetText=function(self,text) self.text=text end},getmetatable(self))
@@ -66,6 +66,8 @@ end
 send("PLAYER_LOGIN")
 send("AUCTION_HOUSE_SHOW")
 local panel,button=frames[3],frames[5]
+local scanWindow=frames[7]
+local detail=scanWindow.labels[2]
 local scanAge=panel.labels[4]
 assert(scanAge.text=="No AH scan")
 local function scan() SlashCmdList.GOBLINGPT("scan") end
@@ -77,6 +79,7 @@ scan()
 assert(requests==0 and not addon.scanning())
 C_AuctionHouse.IsThrottledMessageSystemReady=nil
 button:OnClick()
+assert(not scanWindow.visible)
 scan()
 assert(requests==1 and not button.enabled)
 local loaded,loads=false,0
@@ -297,6 +300,19 @@ function C_TradeSkillUI.GetRecipeSchematic() end
 send("TRADE_SKILL_SHOW")
 timers[0.3]()
 assert(GoblinLedger.learned[10]=="L|10|Gloves|Leatherworking|orange")
+assert(not GoblinLedger.cooldowns[10])
+function C_TradeSkillUI.GetRecipeCooldown() return 60.2,false,2,3 end
+send("TRADE_SKILL_LIST_UPDATE")
+timers[0.3]()
+assert(GoblinLedger.cooldowns[10]=="C|10|"..clock.."|"..(clock+61).."|2|3")
+function C_TradeSkillUI.GetRecipeCooldown() return 300 end
+send("TRADE_SKILL_ITEM_CRAFTED_RESULT")
+timers[0.3]()
+assert(GoblinLedger.cooldowns[10]=="C|10|"..clock.."|"..(clock+300).."|0|1")
+function C_TradeSkillUI.GetRecipeCooldown() end
+send("TRADE_SKILL_LIST_UPDATE")
+timers[0.3]()
+assert(GoblinLedger.cooldowns[10]=="C|10|"..clock.."|0|1|1")
 print("PASS equipped gear, unequip and recipe context")
 
 local ah=C_AuctionHouse
@@ -471,9 +487,24 @@ send("PLAYER_LOGIN")
 clock=clock+901
 send("AUCTION_HOUSE_SHOW")
 assert(GoblinLedger.manualAHPanel and not panel.visible)
+count=1600
 scan()
 assert(addon.scanning() and not panel.visible)
+assert(scanWindow.visible and detail.text:find("Waiting"))
+send("REPLICATE_ITEM_LIST_UPDATE")
+assert(detail.text=="Reading listings: 50%  (800/1600)")
+SlashCmdList.GOBLINGPT("status")
+assert(not scanWindow.visible)
+panel:Hide()
+assert(scanWindow.visible)
+timers[0]()
+assert(detail.text:find("Scan complete") and not addon.scanning())
+timers[5]()
+assert(not scanWindow.visible)
+clock=clock+901
+scan()
 send("AUCTION_HOUSE_CLOSED")
+assert(scanWindow.visible and detail.text:find("cancelled"))
 SlashCmdList.GOBLINGPT("sync")
 assert(popups==0)
 SlashCmdList.GOBLINGPT("status")

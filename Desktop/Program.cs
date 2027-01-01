@@ -137,6 +137,15 @@ static class Program
             equipped.Plan("recipes tailoring").Contains("Robe") && !equipped.Plan("recipes tailoring").Contains("Helm") &&
             equipped.Plan("recipes blacksmithing").Contains("Helm"), "recipe profession and difficulty filters");
         Check(empty.Plan("prices Firefin").Contains("stack of 4"), "auction lookup");
+        long stamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        Ledger Timed(long ready, int charges) => new(Ledger.Demo.Replace("R|1|",
+            $"L|1|Fire Oil|Alchemy|green\",\"C|1|{stamp}|{ready}|{charges}|3\",\"R|1|"));
+        var locked = Timed(stamp+600,0);
+        Check(locked.Plan("cooldowns").Contains("Fire Oil (#1): 0/3") &&
+            locked.Plan("recipes fire oil").Contains("next at") && !locked.Plan("all").Contains("Craft ") &&
+            Timed(stamp+600,2).Plan("all").Contains("Craft 2 × Fire Oil") &&
+            Timed(stamp-1,0).Plan("all").Contains("Craft 1 × Fire Oil") &&
+            demo.Plan("recipes").Contains("cooldown unknown"), "craft cooldowns, charges, expiry and legacy snapshots");
         Check(demo.Plan("bank").Contains("not captured") &&
             new Ledger(Ledger.Demo.Replace("B|6359|40","K|123")).Plan("bank").Contains("Bank empty"), "unknown versus empty bank");
         string vendorData = """

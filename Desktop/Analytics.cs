@@ -210,7 +210,7 @@ sealed partial class Ledger
                         if (formula.Output != r.Output || !formula.Needs.Keys.All(k => ByScan(k).ContainsKey(x.Key))) return (long?)null;
                         return x.Value * formula.Yield * (100 - fee) / 100 - formula.Needs.Sum(k => ByScan(k.Key)[x.Key] * k.Value);
                     }).OfType<long>().ToArray();
-                    return Label(r.Output) + (margins.Length == 0 ? " unknown" : $" median {Signed(Median(margins))}, latest {Signed(margins.Last())}, profitable {margins.Count(m => m > 0)}/{margins.Length}");
+                    return Label(r.Output) + (margins.Length == 0 ? " unknown" : $" median {Signed(Median(margins))}, latest {Signed(margins.Last())}, profitable {margins.Count(m => m > 0)}/{margins.Length}") + $" [{CooldownInfo(r.Id)}]";
                 }));
         }
         // Keep formula events for historical margins, but never blend untagged receipt prices into a tagged market.
